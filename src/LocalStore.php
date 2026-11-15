@@ -174,6 +174,22 @@ class LocalStore {
         return null;
     }
 
+    /**
+     * Удалить пользователя из локального кэша (например, при блокировке или выходе).
+     */
+    public static function removeUser(string $username): bool {
+        $db = self::getDb();
+        if (!$db || empty($username)) return false;
+
+        try {
+            $stmt = $db->prepare("DELETE FROM cached_users WHERE username = :uname");
+            return $stmt->execute([':uname' => $username]);
+        } catch (Throwable $e) {
+            error_log('LocalStore removeUser error: ' . $e->getMessage());
+            return false;
+        }
+    }
+
     // ── Управление чатами ──────────────────────────────────────
 
     /**

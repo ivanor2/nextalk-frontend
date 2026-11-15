@@ -6,7 +6,7 @@ if (isset($_SESSION['user_id'])) {
     exit;
 }
 
-$error = '';
+$error = $_GET['error'] ?? '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $username = trim($_POST['username'] ?? '');
@@ -23,15 +23,38 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         // Если узел оффлайн или не отвечает, обращаемся напрямую к auth-серверу
         if (!isset($response['ok']) || !$response['ok']) {
-            $directResp = callAuthApi('POST', '/auth/login', [
-                'username' => $username,
-                'password' => $password,
-                'remember' => $remember,
-            ]);
-            if (isset($directResp['ok']) && $directResp['ok']) {
-                $response = $directResp;
-            } else {
-                // Если оба сервера недоступны — проверяем локальное хранилище
+            $isExplicitError = false;
+
+            // Если узел вернул конкретный ответ от auth-сервера (а не "Node offline")
+            if (isset($response['error']) && $response['error'] !== 'Node offline') {
+                $isExplicitError = true;
+                $error = $response['error'];
+            }
+
+            if (!$isExplicitError) {
+                $directResp = callAuthApi('POST', '/auth/login', [
+                    'username' => $username,
+                    'password' => $password,
+                    'remember' => $remember,
+                ]);
+                if (isset($directResp['ok']) && $directResp['ok']) {
+                    $response = $directResp;
+                } elseif (isset($directResp['error']) && $directResp['error'] !== 'Auth server offline') {
+                    $isExplicitError = true;
+                    $error = $directResp['error'];
+                    $response = $directResp;
+                }
+            }
+
+            $currentError = $response['error'] ?? $error ?? '';
+
+            // Если аккаунт заблокирован: удаляем из кэша и категорически блокируем вход
+            if (strpos($currentError, 'заблокирован') !== false) {
+                LocalStore::removeUser($username);
+                $error = $currentError;
+                $response = ['ok' => false, 'error' => $error];
+            } elseif (!$isExplicitError && (!isset($response['ok']) || !$response['ok'])) {
+                // Только если серверы реально недоступны — проверяем локальное хранилище
                 $offlineUser = LocalStore::verifyUserOffline($username, $password);
                 if ($offlineUser) {
                     $response = $offlineUser;

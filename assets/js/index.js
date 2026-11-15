@@ -579,10 +579,16 @@ function handleWsMessage(msg) {
         case 'auth_ok':
             updateNodeStatus('connected', wsCurrentUrl.replace(/^wss?:\/\//, ''));
             break;
+        case 'kicked':
         case 'auth_error':
             updateNodeStatus('error', 'Ошибка авторизации');
             localStorage.removeItem('nt-jwt');
             jwtToken = null;
+            if (msg.message && (msg.message.includes('заблокирован') || msg.message.includes('blocked'))) {
+                alert('⚠️ Ваш аккаунт заблокирован администратором!\n' + msg.message);
+                location.href = 'login.php?error=' + encodeURIComponent(msg.message);
+                return;
+            }
             scheduleReconnect();
             break;
         case 'message':
