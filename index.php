@@ -6,11 +6,16 @@ $userId = $_SESSION['user_id'];
 $username = $_SESSION['username'];
 $displayName = $_SESSION['display_name'] ?? $username;
 
-// Получаем чаты пользователя через Node API
+// Получаем чаты пользователя через Node API (с fallback на LocalStore при недоступности узла)
+$isNodeOffline = false;
 $response = callNodeApi('GET', '/chats');
 $chats = [];
 if (isset($response['ok']) && $response['ok']) {
     $chats = $response['chats'] ?? [];
+    LocalStore::saveChats($userId, $chats);
+} else {
+    $chats = LocalStore::getChats($userId);
+    $isNodeOffline = true;
 }
 
 // Загружаем контакты для модального окна создания группы
@@ -93,8 +98,8 @@ require __DIR__ . '/templates/partials/head.php';
       <a href="sessions.php" class="btn btn-ghost btn-pill-sm">
         📱 Сеансы
       </a>
-      <a href="nodes.php" class="btn btn-ghost btn-pill-sm">
-        🌐 Узлы
+      <a href="settings.php" class="btn btn-ghost btn-pill-sm">
+        ⚙️ Настройки
       </a>
     </div>
 
@@ -109,6 +114,12 @@ require __DIR__ . '/templates/partials/head.php';
           ➕ Группа
         </button>
       </div>
+
+      <?php if ($isNodeOffline): ?>
+        <div class="offline-mode-pill">
+          <span>💾 Автономный режим: узел офлайн</span>
+        </div>
+      <?php endif; ?>
 
       <?php if (empty($chats)): ?>
         <div class="chat-list-empty">
@@ -277,10 +288,10 @@ require __DIR__ . '/templates/partials/head.php';
         <span>Контакты и поиск</span>
         <span class="cmd-badge">Перейти</span>
       </div>
-      <div class="cmd-item" onclick="window.location.href='nodes.php'">
-        <span>🌐</span>
-        <span>Каталог узлов сети</span>
-        <span class="cmd-badge">Сеть</span>
+      <div class="cmd-item" onclick="window.location.href='profile.php'">
+        <span>👤</span>
+        <span>Мой профиль</span>
+        <span class="cmd-badge">Перейти</span>
       </div>
       <div class="cmd-item" onclick="window.location.href='settings.php'">
         <span>⚙️</span>
@@ -291,11 +302,6 @@ require __DIR__ . '/templates/partials/head.php';
         <span>📱</span>
         <span>Активные сеансы</span>
         <span class="cmd-badge">Безопасность</span>
-      </div>
-      <div class="cmd-item" onclick="window.location.href='install.php'">
-        <span>🚀</span>
-        <span>Установить свой узел</span>
-        <span class="cmd-badge">Инструкция</span>
       </div>
     </div>
   </div>
@@ -311,10 +317,12 @@ window.APP_CONFIG = {
   displayName: <?= json_encode($displayName) ?>,
   defaultNode: <?= json_encode($defaultNode) ?>,
   totalUnread: <?= (int)$totalUnread ?>,
-  token: <?= json_encode($_SESSION['jwt_token'] ?? '') ?>
+  token: <?= json_encode($_SESSION['jwt_token'] ?? '') ?>,
+  offline: <?= $isNodeOffline ? 'true' : 'false' ?>
 };
 </script>
-<script src="assets/js/app.js"></script>
-<script src="assets/js/index.js"></script>
+<script src="assets/js/crypto.js?v=<?= filemtime(__DIR__ . '/assets/js/crypto.js') ?>"></script>
+<script src="assets/js/app.js?v=<?= filemtime(__DIR__ . '/assets/js/app.js') ?>"></script>
+<script src="assets/js/index.js?v=<?= filemtime(__DIR__ . '/assets/js/index.js') ?>"></script>
 </body>
 </html>

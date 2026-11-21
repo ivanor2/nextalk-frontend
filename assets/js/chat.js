@@ -6,14 +6,19 @@ let lastMessageId = (window.CHAT_CONFIG && window.CHAT_CONFIG.lastMessageId) || 
 let ws = null;
 const safeStorage = {
     get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
-    set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
-    remove(k) { try { localStorage.removeItem(k); } catch (e) {} }
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) { } },
+    remove(k) { try { localStorage.removeItem(k); } catch (e) { } }
 };
 
 let defaultNode = (window.CHAT_CONFIG && window.CHAT_CONFIG.defaultNode) || 'ws://127.0.0.1:3001';
-let wsCurrentUrl = safeStorage.get('nt-node') || defaultNode;
+let storedNode = safeStorage.get('nt-node');
+if (storedNode && (storedNode.includes('loca.lt') || (window.location.protocol === 'https:' && storedNode.startsWith('ws://')))) {
+    safeStorage.remove('nt-node');
+    storedNode = null;
+}
+let wsCurrentUrl = storedNode || defaultNode;
 if (window.location.protocol === 'https:' && wsCurrentUrl.startsWith('ws://')) {
-    wsCurrentUrl = defaultNode.startsWith('wss://') ? defaultNode : wsCurrentUrl.replace(/^ws:\/\//, 'wss://');
+    wsCurrentUrl = wsCurrentUrl.replace(/^ws:\/\//, 'wss://').replace('127.0.0.1', 'localhost');
 }
 let wsReconnectTimer = null;
 let wsReconnectDelay = 1500;
@@ -42,7 +47,7 @@ function playNotificationSound() {
         gain.connect(ctx.destination);
         osc.start();
         osc.stop(ctx.currentTime + 0.25);
-    } catch (e) {}
+    } catch (e) { }
 }
 
 // ── System Notifications ────────────────────────────────────
@@ -63,14 +68,14 @@ function triggerNotification(sender, text) {
             window.focus();
             notif.close();
         };
-    } catch (e) {}
+    } catch (e) { }
 }
 
 window.addEventListener('focus', () => {
     unreadCount = 0;
     document.title = originalTitle;
     const cid = window.CHAT_CONFIG ? window.CHAT_CONFIG.chatId : 0;
-    if (cid) fetch(`api/mark_read.php?chat_id=${cid}`, { method: 'POST' }).catch(() => {});
+    if (cid) fetch(`api/mark_read.php?chat_id=${cid}`, { method: 'POST' }).catch(() => { });
 });
 
 function incrementUnread() {
@@ -117,12 +122,15 @@ async function getJWT() {
             jwtExpires = Math.floor(Date.now() / 1000) + (data.expires_in || 86400 * 7);
             return jwtToken;
         }
-    } catch (e) {}
+    } catch (e) { }
     return null;
 }
 
 function formatMessagePreview(content) {
     if (!content) return '';
+    if (window.E2EE && E2EE.isEncrypted(content)) {
+        return '🔐 Зашифрованное сообщение';
+    }
     const trimmed = String(content).trim();
     if (trimmed.startsWith('[attachment:')) {
         const m = trimmed.match(/^\[attachment:(\{[\s\S]*\})\]$/);
@@ -131,18 +139,52 @@ function formatMessagePreview(content) {
                 const att = JSON.parse(m[1]);
                 const icon = att.is_image ? '🖼️' : '📎';
                 return `${icon} ${att.filename || 'Вложение'}`;
-            } catch (e) {}
+            } catch (e) { }
         }
         return '📎 Вложение';
     }
     return trimmed;
 }
 
-// ── Render Message (Attachments + Bubbles) ──────────────────
+// ── Render Message Bubble Helper ─────────────────────────────
+function renderBubbleContent(rawContent) {
+    const trimmed = String(rawContent || '').trim();
+    const attMatch = trimmed.match(/^\[attachment:(\{[\s\S]*\})\]$/);
+    if (attMatch) {
+        try {
+            const att = JSON.parse(attMatch[1]);
+            if (att.is_image) {
+                return `
+                    <a href="${escHtml(att.url)}" target="_blank" rel="noopener">
+                        <img src="${escHtml(att.url)}" class="img-attachment" alt="${escHtml(att.filename)}">
+                    </a>
+                    <div class="file-desc-sub">${escHtml(att.filename)} (${formatBytes(att.size)})</div>
+                `;
+            } else {
+                return `
+                    <a href="${escHtml(att.url)}" target="_blank" download="${escHtml(att.filename)}" class="file-attachment-card">
+                        <div class="file-icon">📄</div>
+                        <div class="file-details">
+                            <div class="file-name">${escHtml(att.filename)}</div>
+                            <div class="file-size">${formatBytes(att.size)} · Нажмите чтобы скачать</div>
+                        </div>
+                    </a>
+                `;
+            }
+        } catch (e) {
+            return escHtml(rawContent).replace(/\n/g, '<br>');
+        }
+    }
+    return escHtml(rawContent).replace(/\n/g, '<br>');
+}
+
+// ── Render Message (Attachments + Bubbles + E2EE) ───────────
 function renderMessage(msg) {
     const curUserId = window.CHAT_CONFIG ? window.CHAT_CONFIG.userId : 0;
     const curUsername = window.CHAT_CONFIG ? window.CHAT_CONFIG.username : '';
     const isGroup = window.CHAT_CONFIG ? window.CHAT_CONFIG.isGroup : false;
+    const chatId = window.CHAT_CONFIG ? window.CHAT_CONFIG.chatId : 0;
+    const compId = window.CHAT_CONFIG ? window.CHAT_CONFIG.companionId : 0;
 
     const isMe = (msg.sender === curUsername || msg.sender_id == curUserId);
     const wrap = document.getElementById('messagesWrap');
@@ -162,6 +204,7 @@ function renderMessage(msg) {
     div.dataset.id = msg.id || ('ws-' + Date.now());
     div.dataset.content = rawContent;
     div.dataset.sender = msg.sender || msg.username || '';
+    div.dataset.senderId = msg.sender_id || msg.user_id || (isMe ? curUserId : compId);
 
     const timeStr = msg.timestamp
         ? formatTime(msg.timestamp)
@@ -171,35 +214,21 @@ function renderMessage(msg) {
         ? `<div class="msg-author">${escHtml(msg.display || msg.sender || msg.username || 'Собеседник')}</div>`
         : '';
 
+    const isEnc = window.E2EE && E2EE.isEncrypted(rawContent);
     let bubbleBody = '';
-    const trimmed = rawContent.trim();
-    const attMatch = trimmed.match(/^\[attachment:(\{[\s\S]*\})\]$/);
-    if (attMatch) {
-        try {
-            const att = JSON.parse(attMatch[1]);
-            if (att.is_image) {
-                bubbleBody = `
-                    <a href="${escHtml(att.url)}" target="_blank" rel="noopener">
-                        <img src="${escHtml(att.url)}" class="img-attachment" alt="${escHtml(att.filename)}">
-                    </a>
-                    <div class="file-desc-sub">${escHtml(att.filename)} (${formatBytes(att.size)})</div>
-                `;
-            } else {
-                bubbleBody = `
-                    <a href="${escHtml(att.url)}" target="_blank" download="${escHtml(att.filename)}" class="file-attachment-card">
-                        <div class="file-icon">📄</div>
-                        <div class="file-details">
-                            <div class="file-name">${escHtml(att.filename)}</div>
-                            <div class="file-size">${formatBytes(att.size)} · Нажмите чтобы скачать</div>
-                        </div>
-                    </a>
-                `;
-            }
-        } catch (e) {
-            bubbleBody = escHtml(rawContent).replace(/\n/g, '<br>');
+    let displayText = msg.plaintext || null;
+
+    if (isEnc) {
+        if (!displayText && isMe && msg.id) {
+            displayText = E2EE.cachedSent(chatId, msg.id, curUsername);
+        }
+        if (displayText) {
+            bubbleBody = renderBubbleContent(displayText) + '<span class="msg-e2e-lock" title="🔐 Сквозное шифрование E2EE (расшифровано)">🔒</span>';
+        } else {
+            bubbleBody = '<div class="e2e-encrypted-placeholder"><span class="e2e-lock-icon">🔐</span> <em>Расшифровка...</em></div>';
         }
     } else {
-        bubbleBody = escHtml(rawContent).replace(/\n/g, '<br>');
+        bubbleBody = renderBubbleContent(rawContent);
     }
 
     const statusHtml = isMe ? `<span class="msg-status">✓✓</span>` : '';
@@ -216,8 +245,66 @@ function renderMessage(msg) {
     const typing = document.getElementById('typingIndicator');
     wrap.insertBefore(div, typing);
 
+    // Asynchronous decryption if needed
+    if (isEnc && !displayText && window.E2EE) {
+        const senderId = Number(div.dataset.senderId || (isMe ? curUserId : compId));
+        (async () => {
+            try {
+                const plain = await E2EE.decrypt(chatId, senderId, { ciphertext: rawContent }, curUsername, curUserId);
+                const bubble = div.querySelector('.msg-bubble');
+                if (bubble) {
+                    bubble.innerHTML = renderBubbleContent(plain) + '<span class="msg-e2e-lock" title="🔐 Сквозное шифрование E2EE (расшифровано)">🔒</span>';
+                }
+            } catch (err) {
+                const bubble = div.querySelector('.msg-bubble');
+                if (bubble) {
+                    bubble.innerHTML = '<div class="e2e-encrypted-placeholder"><span class="e2e-lock-icon">🔐</span> <em>Зашифрованное сообщение</em><div class="e2e-sub">Ключ недоступен на этом устройстве</div></div>';
+                }
+            }
+        })();
+    }
+
     const atBottom = wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight < 140;
     if (atBottom || isMe) scrollToBottom(true);
+    saveClientMessageBackup(chatId, msg);
+}
+
+// ── Client-side Message Backup & Offline Cache ──────────────
+function saveClientMessageBackup(chatId, msg) {
+    if (!chatId || !msg || !msg.content) return;
+    try {
+        const key = `nt-client-chat-history-${chatId}`;
+        const raw = safeStorage.get(key);
+        const list = raw ? JSON.parse(raw) : [];
+        const msgId = msg.id || ('ws-' + Date.now());
+        if (!list.some(m => String(m.id) === String(msgId))) {
+            list.push({
+                id: msgId,
+                sender: msg.sender || msg.username || '',
+                sender_id: msg.sender_id || msg.user_id || 0,
+                content: msg.content,
+                plaintext: msg.plaintext || null,
+                timestamp: msg.timestamp || msg.created_at || new Date().toISOString()
+            });
+            if (list.length > 200) list.shift();
+            safeStorage.set(key, JSON.stringify(list));
+        }
+    } catch (e) { }
+}
+
+function restoreClientMessageBackup(chatId) {
+    if (!chatId) return;
+    try {
+        const wrap = document.getElementById('messagesWrap');
+        if (!wrap || wrap.querySelectorAll('.message').length > 0) return;
+        const key = `nt-client-chat-history-${chatId}`;
+        const raw = safeStorage.get(key);
+        if (!raw) return;
+        const list = JSON.parse(raw);
+        if (Array.isArray(list) && list.length > 0) {
+            list.forEach(m => renderMessage(m));
+        }
+    } catch (e) { }
 }
 
 // ── Node Status UI ──────────────────────────────────────────
@@ -246,7 +333,7 @@ async function wsConnect(url) {
             ws.onclose = null;
             ws.onerror = null;
             ws.close();
-        } catch (e) {}
+        } catch (e) { }
         ws = null;
     }
 
@@ -285,12 +372,14 @@ async function wsConnect(url) {
     socket.addEventListener('close', () => {
         if (ws !== socket) return;
         setNodeStatus('error', 'Не подключён');
+        startPolling(1500);
         scheduleReconnect();
     });
 
     socket.addEventListener('error', () => {
         if (ws !== socket) return;
         setNodeStatus('error', 'Ошибка WebSocket');
+        startPolling(1500);
     });
 }
 
@@ -334,7 +423,7 @@ async function updateSidebarBadge() {
                 }
             }
         }
-    } catch (e) {}
+    } catch (e) { }
 }
 
 // ── Handle Incoming Messages ────────────────────────────────
@@ -344,6 +433,15 @@ function handleWsMsg(msg) {
     const companionName = window.CHAT_CONFIG ? window.CHAT_CONFIG.companionName : '';
 
     switch (msg.type) {
+        case 'auth_error':
+        case 'kicked':
+            if (msg.message && (msg.message.includes('заблокирован') || msg.message.includes('blocked'))) {
+                alert('⚠️ Ваш аккаунт заблокирован администратором!\n' + msg.message);
+                location.href = 'login.php?error=' + encodeURIComponent(msg.message);
+                return;
+            }
+            break;
+
         case 'auth_ok':
             setNodeStatus('connected', wsCurrentUrl.replace(/^wss?:\/\//, ''));
             wsSend({ type: 'join', chat_id: chatId });
@@ -376,7 +474,7 @@ function handleWsMsg(msg) {
                     triggerNotification(msg.sender || companionName, formatMessagePreview(msg.content || ''));
                     incrementUnread();
                     if (!document.hidden) {
-                        fetch(`api/mark_read.php?chat_id=${chatId}`, { method: 'POST' }).catch(() => {});
+                        fetch(`api/mark_read.php?chat_id=${chatId}`, { method: 'POST' }).catch(() => { });
                     }
                 } else if (existingByContent && !existingById && msg.id) {
                     existingByContent.dataset.id = msg.id;
@@ -442,9 +540,10 @@ function showTypingIndicator(show) {
 }
 
 // ── Polling Fallback ────────────────────────────────────────
-function startPolling() {
+function startPolling(interval = null) {
     stopPolling();
-    pollTimer = setInterval(fetchNewMessages, 3000);
+    const delay = interval || (ws && ws.readyState === WebSocket.OPEN ? 4000 : 1500);
+    pollTimer = setInterval(fetchNewMessages, delay);
 }
 
 function stopPolling() {
@@ -460,7 +559,16 @@ async function fetchNewMessages() {
     try {
         const resp = await fetch(`api/get_messages.php?chat_id=${chatId}&last_id=${lastMessageId}&t=${Date.now()}`);
         const data = await resp.json();
-        if (!data.ok || !data.messages?.length) return;
+        if (!data.ok) return;
+
+        if (data.offline) {
+            setNodeStatus('error', 'Автономный режим');
+        } else if (ws && ws.readyState === WebSocket.OPEN) {
+            const banner = document.getElementById('chatOfflineBanner');
+            if (banner) banner.remove();
+        }
+
+        if (!data.messages?.length) return;
         data.messages.forEach(msg => {
             const numId = Number(msg.id);
             if (!isNaN(numId) && numId > 0) {
@@ -490,16 +598,18 @@ async function fetchNewMessages() {
                 id: msg.id,
                 sender: msg.username,
                 sender_id: msg.sender_id,
+                user_id: msg.sender_id,
                 content: msg.content,
                 timestamp: msg.created_at
             });
             playNotificationSound();
             incrementUnread();
         });
-    } catch (e) {}
+        updateSidebarBadge();
+    } catch (e) { }
 }
 
-// ── Send Message Logic ──────────────────────────────────────
+// ── Send Message Logic (with E2EE) ──────────────────────────
 async function sendTextMessage(customText = null) {
     const msgInput = document.getElementById('msgInput');
     const sendBtn = document.getElementById('sendBtn');
@@ -507,6 +617,7 @@ async function sendTextMessage(customText = null) {
     const curUsername = window.CHAT_CONFIG ? window.CHAT_CONFIG.username : '';
     const curUserId = window.CHAT_CONFIG ? window.CHAT_CONFIG.userId : 0;
     const companionName = window.CHAT_CONFIG ? window.CHAT_CONFIG.companionName : '';
+    const isGroup = window.CHAT_CONFIG ? window.CHAT_CONFIG.isGroup : false;
 
     const content = (customText !== null ? customText : (msgInput ? msgInput.value : '')).trim();
     if (!content) return;
@@ -517,10 +628,51 @@ async function sendTextMessage(customText = null) {
     }
     if (sendBtn) sendBtn.disabled = true;
 
+    // Encrypt message if E2EE is available and recipients have keys
+    let outgoingContent = content;
+    let isEncryptedMsg = false;
+
+    if (window.E2EE && E2EE.available()) {
+        try {
+            await E2EE.ensureIdentity(curUsername);
+            let recipients = [];
+            if (isGroup) {
+                const members = (window.CHAT_CONFIG && window.CHAT_CONFIG.members) || [];
+                recipients = members
+                    .filter(m => Number(m.user_id) !== Number(curUserId) && m.public_key)
+                    .map(m => ({ id: Number(m.user_id), pub: m.public_key }));
+            } else {
+                let compPub = window.CHAT_CONFIG ? window.CHAT_CONFIG.companionPublicKey : null;
+                const compId = window.CHAT_CONFIG ? window.CHAT_CONFIG.companionId : null;
+                if (!compPub && compId) {
+                    try {
+                        const r = await fetch(`api/sync_key.php?user_id=${compId}`);
+                        const d = await r.json();
+                        if (d.ok && d.public_key) {
+                            compPub = d.public_key;
+                            window.CHAT_CONFIG.companionPublicKey = compPub;
+                        }
+                    } catch (e) { }
+                }
+                if (compPub && compId) {
+                    recipients = [{ id: Number(compId), pub: compPub }];
+                }
+            }
+
+            if (recipients.length > 0) {
+                const enc = await E2EE.encrypt(chatId, isGroup ? 'group' : 'private', recipients, content, curUsername);
+                outgoingContent = enc.ciphertext;
+                isEncryptedMsg = true;
+            }
+        } catch (e) {
+            console.warn('E2EE encryption error, falling back to plaintext:', e);
+        }
+    }
+
     // 1. HTTP persistence first (gets the real database message ID)
     try {
         const fd = new FormData();
-        fd.append('message', content);
+        fd.append('message', outgoingContent);
         const resp = await fetch(`chat.php?id=${chatId}`, {
             method: 'POST',
             headers: { 'X-Requested-With': 'XMLHttpRequest' },
@@ -530,11 +682,17 @@ async function sendTextMessage(customText = null) {
         if (data.ok) {
             const dbId = data.id;
             const timestamp = data.timestamp || new Date().toISOString();
+
+            if (isEncryptedMsg && dbId) {
+                E2EE.rememberSent(chatId, dbId, content, curUsername);
+            }
+
             renderMessage({
                 id: dbId,
                 sender: curUsername,
                 sender_id: curUserId,
-                content,
+                content: outgoingContent,
+                plaintext: content,
                 timestamp,
             });
             if (dbId) {
@@ -545,7 +703,7 @@ async function sendTextMessage(customText = null) {
             wsSend({
                 type: 'send',
                 chat_id: chatId,
-                content,
+                content: outgoingContent,
                 db_message_id: dbId,
                 recipient: companionName
             });
@@ -842,7 +1000,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             form.submit();
                         });
                     });
-                } catch (e) {}
+                } catch (e) { }
             }, 250);
         });
         document.addEventListener('click', e => {
@@ -1025,7 +1183,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             addMemberDropdown.classList.remove('visible');
                         });
                     });
-                } catch (e) {}
+                } catch (e) { }
             }, 200);
         });
 
@@ -1133,9 +1291,121 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // Initial scroll & WS connect
+    // Restore backup messages if empty & Initial scroll
+    restoreClientMessageBackup(chatId);
     scrollToBottom();
     updateSidebarBadge();
+    if (window.CHAT_CONFIG && window.CHAT_CONFIG.offline) {
+        setNodeStatus('error', 'Автономный режим');
+    }
+    startPolling(1500);
     wsConnect(wsCurrentUrl);
     setInterval(() => wsSend({ type: 'ping' }), 30000);
+    initE2EE();
 });
+
+// ── E2EE Lifecycle & Initial Decryption ─────────────────────
+async function decryptAllRenderedMessages() {
+    if (!window.E2EE || !E2EE.available()) return;
+    const chatId = window.CHAT_CONFIG ? window.CHAT_CONFIG.chatId : 0;
+    const curUsername = window.CHAT_CONFIG ? window.CHAT_CONFIG.username : '';
+    const curUserId = window.CHAT_CONFIG ? window.CHAT_CONFIG.userId : 0;
+    const compId = window.CHAT_CONFIG ? window.CHAT_CONFIG.companionId : 0;
+
+    const msgs = document.querySelectorAll('#messagesWrap .message');
+    for (const el of msgs) {
+        const raw = el.dataset.content || '';
+        if (!E2EE.isEncrypted(raw)) continue;
+        const isMe = el.classList.contains('out');
+        const senderId = Number(el.dataset.senderId || (isMe ? curUserId : compId));
+        const msgId = el.dataset.id;
+        let plain = null;
+        if (isMe && msgId) {
+            plain = E2EE.cachedSent(chatId, msgId, curUsername);
+        }
+        if (!plain) {
+            try {
+                plain = await E2EE.decrypt(chatId, senderId, { ciphertext: raw }, curUsername, curUserId);
+            } catch (err) {
+                // Key not on this device
+            }
+        }
+        const bubble = el.querySelector('.msg-bubble');
+        if (bubble) {
+            if (plain !== null) {
+                bubble.innerHTML = renderBubbleContent(plain) + '<span class="msg-e2e-lock" title="🔐 Сквозное шифрование E2EE (расшифровано)">🔒</span>';
+            } else {
+                bubble.innerHTML = '<div class="e2e-encrypted-placeholder"><span class="e2e-lock-icon">🔐</span> <em>Зашифрованное сообщение</em><div class="e2e-sub">Ключ недоступен на этом устройстве</div></div>';
+            }
+        }
+    }
+}
+
+async function initE2EE() {
+    const diag = window.E2EE && E2EE.diagnose ? E2EE.diagnose() : { ok: window.E2EE && E2EE.available() };
+    if (!diag.ok) {
+        const statusEl = document.getElementById('e2eStatusVal');
+        if (statusEl) {
+            if (diag.reason === 'insecure_context') {
+                const httpsUrl = 'https://' + location.host + location.pathname + location.search;
+                statusEl.innerHTML = `⚠️ Отключен браузером на HTTP (<a href="${httpsUrl}" style="color:#6C63FF; text-decoration:underline; font-weight:600;">включить через HTTPS</a>)`;
+                statusEl.className = 'info-row-val text-warning';
+            } else {
+                statusEl.textContent = '⚠️ Web Crypto недоступен';
+                statusEl.className = 'info-row-val text-warning';
+            }
+        }
+        return;
+    }
+
+    const curUsername = window.CHAT_CONFIG ? window.CHAT_CONFIG.username : '';
+    const isGroup = window.CHAT_CONFIG ? window.CHAT_CONFIG.isGroup : false;
+    const compPub = window.CHAT_CONFIG ? window.CHAT_CONFIG.companionPublicKey : null;
+
+    try {
+        const myIdentity = await E2EE.ensureIdentity(curUsername);
+        if (myIdentity && myIdentity.pub) {
+            fetch('api/sync_key.php', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ public_key: myIdentity.pub })
+            }).catch(() => { });
+        }
+
+        const statusEl = document.getElementById('e2eStatusVal');
+        const fpRow = document.getElementById('e2eFingerprintRow');
+        const fpVal = document.getElementById('e2eFingerprintVal');
+
+        if (!isGroup) {
+            if (compPub) {
+                if (statusEl) {
+                    statusEl.textContent = '🔐 E2EE (Активно)';
+                    statusEl.className = 'info-row-val text-success';
+                }
+                if (fpVal) {
+                    fpVal.textContent = await E2EE.fingerprint(compPub);
+                }
+            } else {
+                if (statusEl) {
+                    statusEl.textContent = '🔓 Обычный режим (собеседник без ключа)';
+                    statusEl.className = 'info-row-val text-muted';
+                }
+                if (fpRow) fpRow.style.display = 'none';
+            }
+        } else {
+            const members = (window.CHAT_CONFIG && window.CHAT_CONFIG.members) || [];
+            const withKeys = members.filter(m => m.public_key).length;
+            if (statusEl) {
+                statusEl.textContent = `🔐 E2EE Группа (${withKeys}/${members.length} с ключами)`;
+                statusEl.className = 'info-row-val text-success';
+            }
+            if (fpVal) {
+                fpVal.textContent = myIdentity ? await E2EE.fingerprint(myIdentity.pub) : '';
+            }
+        }
+
+        await decryptAllRenderedMessages();
+    } catch (e) {
+        console.warn('initE2EE error:', e);
+    }
+}
