@@ -1,0 +1,10 @@
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+.php
+docker-start.*
+docker-compose*.yml
+Dockerfile*
+*.log

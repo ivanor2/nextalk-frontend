@@ -1,6 +1,8 @@
-# ── Автоматический редирект HTTP -> HTTPS ─────────────────────
+# ── Автоматический редирект HTTP -> HTTPS (только для внешних доменов) ────
 RewriteEngine On
+RewriteCond %{HTTP_HOST} !^(localhost|127\.0\.0\.1)(:\d+)?$ [NC]
 RewriteCond %{HTTPS} off
+RewriteCond %{HTTP:X-Forwarded-Proto} !https
 RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
 
 # ── Проброс заголовка Authorization для JWT ───────────────────

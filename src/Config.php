@@ -13,7 +13,12 @@ if (file_exists($envFile)) {
             continue;
         list($key, $val) = explode('=', $line, 2) + [null, null];
         if ($key && $val !== null) {
-            putenv(trim($key) . '=' . trim($val));
+            $k = trim($key);
+            $v = trim($val);
+            if (getenv($k) === false) {
+                putenv("$k=$v");
+                $_ENV[$k] = $v;
+            }
         }
     }
 }

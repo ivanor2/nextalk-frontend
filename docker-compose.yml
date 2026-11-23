@@ -1,0 +1,31 @@
+# ==============================================================================
+# Docker Compose — NexTalk Messenger Frontend
+# ==============================================================================
+
+services:
+  messenger:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: nextalk-messenger:latest
+    container_name: nextalk-messenger
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8000}:80"
+    environment:
+      - API_MODE=local
+      - NODE_API_URL=${NODE_API_URL:-http://host.docker.internal:3001}
+      - WS_NODE_URL=${WS_NODE_URL:-ws://localhost:3001}
+      - AUTH_API_URL=${AUTH_API_URL:-http://host.docker.internal:8080}
+      - APP_URL=${APP_URL:-http://localhost:8000}
+    volumes:
+      - ./uploads:/var/www/html/uploads
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - nextalk-network
+
+networks:
+  nextalk-network:
+    name: nextalk-network
+    driver: bridge
