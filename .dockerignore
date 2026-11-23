@@ -8,3 +8,8 @@ docker-start.*
 docker-compose*.yml
 Dockerfile*
 *.log
+*.bat
+*.cmd
+tests/
+scripts/
+data/

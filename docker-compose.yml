@@ -11,7 +11,7 @@ services:
     container_name: nextalk-messenger
     restart: unless-stopped
     ports:
-      - "${PORT:-8000}:80"
+      - "127.0.0.1:${PORT:-8000}:80"
     environment:
       - API_MODE=local
       - NODE_API_URL=${NODE_API_URL:-http://host.docker.internal:3001}
@@ -20,6 +20,7 @@ services:
       - APP_URL=${APP_URL:-http://localhost:8000}
     volumes:
       - ./uploads:/var/www/html/uploads
+      - ./data:/var/www/html/data
     extra_hosts:
       - "host.docker.internal:host-gateway"
     networks:

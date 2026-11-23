@@ -63,6 +63,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         if (isset($response['ok']) && $response['ok']) {
+            session_regenerate_id(true);
             $_SESSION['user_id'] = $response['user_id'];
             $_SESSION['username'] = $response['username'];
             $_SESSION['display_name'] = $response['display_name'] ?? $response['username'];

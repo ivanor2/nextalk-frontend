@@ -5,16 +5,25 @@ RewriteCond %{HTTPS} off
 RewriteCond %{HTTP:X-Forwarded-Proto} !https
 RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
 
+# ── Отключение листинга директорий ─────────────────────────────
+Options -Indexes
+
 # ── Проброс заголовка Authorization для JWT ───────────────────
 SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1
 RewriteCond %{HTTP:Authorization} .
 RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 
-# ── Защита служебных файлов ──────────────────────────────────
-<FilesMatch "^\.(env|git)">
+# ── Защита служебных папок (data, src, tests, scripts) ────────
+RewriteRule ^(data|src|tests|scripts)/ - [F,L]
+
+# ── Защита служебных файлов и конфигов ────────────────────────
+<FilesMatch "(\.(env|git|db|sqlite|sqlite3|ini|log|sh|bat|sql|pem|key|yml|yaml|md)|Dockerfile)$">
     Require all denied
 </FilesMatch>
 
-<Files "run.bat">
-    Require all denied
-</Files>
+# ── Защитные заголовки ─────────────────────────────────────────
+<IfModule mod_headers.c>
+    Header set X-Content-Type-Options "nosniff"
+    Header set X-Frame-Options "SAMEORIGIN"
+    Header set Referrer-Policy "strict-origin-when-cross-origin"
+</IfModule>

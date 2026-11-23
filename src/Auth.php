@@ -61,6 +61,19 @@ class Auth
         return $_SESSION['jwt_token'] ?? null;
     }
 
+    public static function csrfToken(): string
+    {
+        return $_SESSION['csrf_token'] ?? '';
+    }
+
+    public static function verifyCsrf(?string $token): bool
+    {
+        if (empty($token) || empty($_SESSION['csrf_token'])) {
+            return false;
+        }
+        return hash_equals($_SESSION['csrf_token'], $token);
+    }
+
     public static function logout(): void
     {
         $_SESSION = [];

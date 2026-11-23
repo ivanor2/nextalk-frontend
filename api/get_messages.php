@@ -28,6 +28,10 @@ if (isset($response['ok']) && $response['ok']) {
     ]);
 } else {
     // Fallback на локальное хранилище, если узел недоступен
+    $currentUserId = Auth::userId();
+    if (!$currentUserId || !LocalStore::getChat($chatId, $currentUserId)) {
+        Helpers::json(['ok' => false, 'error' => 'Доступ к чату запрещён'], 403);
+    }
     $cached = LocalStore::getMessagesAfter($chatId, $lastId, 100);
     Helpers::json([
         'ok' => true,

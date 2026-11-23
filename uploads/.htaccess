@@ -1,0 +1,23 @@
+# Отключаем листинг и выполнение CGI
+Options -Indexes -ExecCGI
+
+# Отключаем обработку PHP (для mod_php)
+<IfModule mod_php.c>
+    php_flag engine off
+</IfModule>
+<IfModule mod_php7.c>
+    php_flag engine off
+</IfModule>
+
+# Запрещаем любые исполняемые файлы и серверные скрипты
+<FilesMatch "\.(php|phtml|php[0-9]|phar|pl|py|jsp|asp|sh|cgi|bat|cmd|exe)$">
+    Require all denied
+</FilesMatch>
+
+# Защита от XSS: принудительное скачивание для активного веб-контента
+<FilesMatch "\.(html|htm|svg|xhtml|xml)$">
+    <IfModule mod_headers.c>
+        Header set Content-Disposition "attachment"
+        Header set X-Content-Type-Options "nosniff"
+    </IfModule>
+</FilesMatch>

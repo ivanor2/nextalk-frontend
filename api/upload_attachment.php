@@ -26,16 +26,24 @@ if (!is_dir($uploadDir)) {
 }
 
 $origName = basename($file['name']);
-$ext = strtolower(pathinfo($origName, PATHINFO_EXTENSION));
 
-// Disallow dangerous executable extensions
-$forbidden = ['php', 'phtml', 'php5', 'phar', 'exe', 'bat', 'cmd', 'sh', 'cgi', 'pl'];
-if (in_array($ext, $forbidden)) {
-    Helpers::json(['ok' => false, 'error' => 'Запрещённый тип файла'], 400);
+// Запрет системных, скрытых и конфигурационных файлов
+if (str_starts_with($origName, '.') || preg_match('/(htaccess|htpasswd|user\.ini)/i', $origName)) {
+    Helpers::json(['ok' => false, 'error' => 'Недопустимое имя файла'], 400);
 }
 
+$rawExt = strtolower(pathinfo($origName, PATHINFO_EXTENSION));
+
+// Запрет исполняемых файлов и веб-скриптов
+if (preg_match('/^(php[0-9]*|phtml|phar|phps|pht|cgi|pl|py|sh|bash|exe|bat|cmd|com|vbs|msi|jar|jsp|asp|aspx)$/i', $rawExt)) {
+    Helpers::json(['ok' => false, 'error' => 'Исполняемые файлы и скрипты запрещены'], 400);
+}
+
+// Разрешаем расширение только из латиницы и цифр (1-10 символов)
+$cleanExt = preg_match('/^[a-z0-9]{1,10}$/i', $rawExt) ? $rawExt : '';
+
 $cleanName = preg_replace('/[^a-zA-Z0-9_\.-]/', '_', $origName);
-$newFilename = 'att_' . bin2hex(random_bytes(8)) . '_' . time() . ($ext ? '.' . $ext : '');
+$newFilename = 'att_' . bin2hex(random_bytes(8)) . '_' . time() . ($cleanExt ? '.' . $cleanExt : '');
 $targetPath = $uploadDir . '/' . $newFilename;
 
 if (move_uploaded_file($file['tmp_name'], $targetPath)) {
@@ -43,7 +51,10 @@ if (move_uploaded_file($file['tmp_name'], $targetPath)) {
     $mime = finfo_file($finfo, $targetPath);
     finfo_close($finfo);
 
-    $isImage = str_starts_with($mime, 'image/') && in_array($ext, ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg']);
+    // Только безопасные растровые изображения отображаются inline (SVG исключён для предотвращения XSS)
+    $safeImageExts = ['jpg', 'jpeg', 'png', 'gif', 'webp'];
+    $safeImageMimes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+    $isImage = in_array($cleanExt, $safeImageExts, true) && in_array($mime, $safeImageMimes, true);
 
     Helpers::json([
         'ok' => true,

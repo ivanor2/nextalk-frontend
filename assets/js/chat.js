@@ -146,6 +146,22 @@ function formatMessagePreview(content) {
     return trimmed;
 }
 
+// ── Safe URL Sanitizer against XSS (javascript:, vbscript:, data:) ──
+function safeUrl(url) {
+    if (!url) return '#';
+    const s = String(url).trim();
+    if (s.startsWith('uploads/') || s.startsWith('./uploads/') || s.startsWith('/uploads/')) {
+        return s;
+    }
+    try {
+        const parsed = new URL(s, window.location.origin);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+            return parsed.href;
+        }
+    } catch (e) { }
+    return '#';
+}
+
 // ── Render Message Bubble Helper ─────────────────────────────
 function renderBubbleContent(rawContent) {
     const trimmed = String(rawContent || '').trim();
@@ -153,16 +169,17 @@ function renderBubbleContent(rawContent) {
     if (attMatch) {
         try {
             const att = JSON.parse(attMatch[1]);
+            const sanitizedUrl = safeUrl(att.url);
             if (att.is_image) {
                 return `
-                    <a href="${escHtml(att.url)}" target="_blank" rel="noopener">
-                        <img src="${escHtml(att.url)}" class="img-attachment" alt="${escHtml(att.filename)}">
+                    <a href="${escHtml(sanitizedUrl)}" target="_blank" rel="noopener">
+                        <img src="${escHtml(sanitizedUrl)}" class="img-attachment" alt="${escHtml(att.filename)}">
                     </a>
                     <div class="file-desc-sub">${escHtml(att.filename)} (${formatBytes(att.size)})</div>
                 `;
             } else {
                 return `
-                    <a href="${escHtml(att.url)}" target="_blank" download="${escHtml(att.filename)}" class="file-attachment-card">
+                    <a href="${escHtml(sanitizedUrl)}" target="_blank" download="${escHtml(att.filename)}" class="file-attachment-card">
                         <div class="file-icon">📄</div>
                         <div class="file-details">
                             <div class="file-name">${escHtml(att.filename)}</div>
