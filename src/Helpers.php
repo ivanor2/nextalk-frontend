@@ -40,6 +40,19 @@ class Helpers {
         return number_format($bytes / 1048576, 1, '.', '') . ' MB';
     }
 
+    public static function safeUrl(?string $url): string {
+        if (!$url) return '#';
+        $s = trim($url);
+        if (str_starts_with($s, 'uploads/') || str_starts_with($s, './uploads/') || str_starts_with($s, '/uploads/')) {
+            return htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
+        }
+        $proto = parse_url($s, PHP_URL_SCHEME);
+        if ($proto && in_array(strtolower($proto), ['http', 'https'], true)) {
+            return htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
+        }
+        return '#';
+    }
+
     public static function renderMessageBubble(?string $content): string {
         $content = $content ?? '';
         $trimmed = trim($content);
@@ -47,7 +60,7 @@ class Helpers {
         if (preg_match('/^\[attachment:(\{.*\})\]$/s', $trimmed, $matches)) {
             $data = json_decode($matches[1], true);
             if (is_array($data) && !empty($data['url'])) {
-                $url = self::e($data['url']);
+                $url = self::safeUrl($data['url']);
                 $filename = self::e($data['filename'] ?? 'файл');
                 $size = (int)($data['size'] ?? 0);
                 $sizeStr = self::formatBytes($size);
