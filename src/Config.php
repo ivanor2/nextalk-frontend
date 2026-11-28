@@ -25,10 +25,24 @@ if (file_exists($envFile)) {
 
 
 // Service URLs
+$isDocker = file_exists('/.dockerenv') || getenv('IS_DOCKER') !== false || getenv('DOCKER_CONTAINER') !== false;
+
+$nodeApiUrl = getenv('NODE_API_URL') ?: 'http://localhost:3001';
+$authApiUrl = getenv('AUTH_API_URL') ?: 'http://nextalk-auth';
+
+if ($isDocker) {
+    if (str_contains($nodeApiUrl, '127.0.0.1') || str_contains($nodeApiUrl, 'localhost') || str_contains($nodeApiUrl, 'host.docker.internal')) {
+        $nodeApiUrl = 'http://nextalk-node:3001';
+    }
+    if (str_contains($authApiUrl, '127.0.0.1') || str_contains($authApiUrl, 'localhost') || str_contains($authApiUrl, 'host.docker.internal')) {
+        $authApiUrl = 'http://nextalk-auth';
+    }
+}
+
 if (!defined('NODE_API_URL'))
-    define('NODE_API_URL', getenv('NODE_API_URL') ?: 'http://localhost:3001');
+define('NODE_API_URL', $nodeApiUrl);
 if (!defined('AUTH_API_URL'))
-    define('AUTH_API_URL', getenv('AUTH_API_URL') ?: 'http://nextalk-auth');
+define('AUTH_API_URL', $authApiUrl);
 if (!defined('APP_URL'))
     define('APP_URL', getenv('APP_URL') ?: 'http://messenger');
 

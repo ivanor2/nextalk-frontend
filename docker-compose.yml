@@ -13,10 +13,11 @@ services:
     ports:
       - "127.0.0.1:${PORT:-8000}:80"
     environment:
+      - IS_DOCKER=true
       - API_MODE=local
-      - NODE_API_URL=${NODE_API_URL:-http://host.docker.internal:3001}
+      - NODE_API_URL=${DOCKER_NODE_API_URL:-http://nextalk-node:3001}
       - WS_NODE_URL=${WS_NODE_URL:-ws://localhost:3001}
-      - AUTH_API_URL=${AUTH_API_URL:-http://host.docker.internal:8080}
+      - AUTH_API_URL=${DOCKER_AUTH_API_URL:-http://nextalk-auth}
       - APP_URL=${APP_URL:-http://localhost:8000}
     volumes:
       - ./uploads:/var/www/html/uploads
