@@ -37,7 +37,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (forgotSubmit) {
-        forgotSubmit.addEventListener('click', () => {
+        forgotSubmit.addEventListener('click', async () => {
             const emailInput = document.getElementById('forgotEmail');
             const resultEl = document.getElementById('forgotResult');
             const email = emailInput ? emailInput.value.trim() : '';
@@ -45,8 +45,50 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (resultEl) resultEl.innerHTML = '<span class="text-danger">Введите e-mail</span>';
                 return;
             }
-            if (resultEl) {
-                resultEl.innerHTML = '<span class="text-success">✅ Если аккаунт с таким e-mail существует, инструкции будут отправлены.</span>';
+
+            forgotSubmit.disabled = true;
+            const origText = forgotSubmit.textContent;
+            forgotSubmit.textContent = 'Отправка...';
+            if (resultEl) resultEl.innerHTML = '';
+
+            try {
+                const resp = await fetch('api/forgot_password.php', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email })
+                });
+                const data = await resp.json();
+
+                if (data.ok) {
+                    const msgSpan = document.createElement('span');
+                    msgSpan.className = 'text-success';
+                    msgSpan.textContent = '✅ ' + (data.message || 'Инструкции отправлены.');
+                    resultEl.innerHTML = '';
+                    resultEl.appendChild(msgSpan);
+
+                    if (data.dev_reset_url) {
+                        const devBox = document.createElement('div');
+                        devBox.style.marginTop = '10px';
+                        devBox.style.wordBreak = 'break-all';
+                        const link = document.createElement('a');
+                        link.href = data.dev_reset_url;
+                        link.textContent = '🔗 Перейти к сбросу пароля (Dev Preview)';
+                        link.style.color = '#60a5fa';
+                        devBox.appendChild(link);
+                        resultEl.appendChild(devBox);
+                    }
+                } else {
+                    const errSpan = document.createElement('span');
+                    errSpan.className = 'text-danger';
+                    errSpan.textContent = '⚠️ ' + (data.error || 'Ошибка отправки запроса');
+                    resultEl.innerHTML = '';
+                    resultEl.appendChild(errSpan);
+                }
+            } catch (e) {
+                if (resultEl) resultEl.innerHTML = '<span class="text-danger">Ошибка сети. Попробуйте позже.</span>';
+            } finally {
+                forgotSubmit.disabled = false;
+                forgotSubmit.textContent = origText;
             }
         });
     }
