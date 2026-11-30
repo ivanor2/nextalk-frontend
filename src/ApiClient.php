@@ -49,7 +49,7 @@ class ApiClient {
     /**
      * Call Auth API (nextalk-auth)
      */
-    public static function callAuth(string $method, string $endpoint, ?array $data = null, bool $useToken = false): array {
+    public static function callAuth(string $method, string $endpoint, ?array $data = null, bool $useToken = false, int $timeout = 5): array {
         $url = AUTH_API_URL . $endpoint;
         $headers = "Content-type: application/json\r\n";
         if ($useToken && isset($_SESSION['jwt_token'])) {
@@ -64,7 +64,7 @@ class ApiClient {
                 'header'        => $headers,
                 'method'        => $method,
                 'ignore_errors' => true,
-                'timeout'       => 5,
+                'timeout'       => $timeout,
             ]
         ];
         if ($data !== null) {

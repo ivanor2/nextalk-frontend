@@ -17,7 +17,7 @@ if (!$email || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
     Helpers::json(['ok' => false, 'error' => 'Введите корректный e-mail'], 400);
 }
 
-$response = callAuthApi('POST', '/auth/forgot-password', ['email' => $email]);
+$response = callAuthApi('POST', '/auth/forgot-password', ['email' => $email], false, 15);
 
 if (isset($response['ok']) && $response['ok']) {
     $out = [
