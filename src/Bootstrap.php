@@ -35,8 +35,8 @@ function callNodeApi(string $method, string $endpoint, ?array $data = null): arr
     return ApiClient::callNode($method, $endpoint, $data);
 }
 
-function callAuthApi(string $method, string $endpoint, ?array $data = null, bool $useToken = false): array {
-    return ApiClient::callAuth($method, $endpoint, $data, $useToken);
+function callAuthApi(string $method, string $endpoint, ?array $data = null, bool $useToken = false, int $timeout = 5): array {
+    return ApiClient::callAuth($method, $endpoint, $data, $useToken, $timeout);
 }
 
 function callAuthApiUpload(string $endpoint, array $files, bool $useToken = true): array {
