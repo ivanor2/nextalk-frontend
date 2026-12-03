@@ -41,6 +41,7 @@ $curAvatarUrl = Helpers::avatarUrl($curAvatarPath);
                 <div class="sidebar-tag">@<?= htmlspecialchars($curUsername) ?></div>
             </div>
             <button class="icon-btn" id="themeToggleApp" title="Переключить тему">🌙</button>
+            <button type="button" class="icon-btn mobile-only-btn" data-close-sidebar title="Закрыть меню">✕</button>
         </div>
     </div>
 

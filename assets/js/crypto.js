@@ -27,7 +27,440 @@
   'use strict';
 
   const globalScope = typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : {});
-  const subtle = globalScope.crypto && globalScope.crypto.subtle;
+  const nativeSubtle = globalScope.crypto && globalScope.crypto.subtle;
+
+  function createJsSubtleFallback() {
+    const SHA_K = new Uint32Array([
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+    ]);
+    function rotr(x, n) { return (x >>> n) | (x << (32 - n)); }
+    function toBytes(input) {
+      if (input instanceof Uint8Array) return input;
+      if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+      if (input instanceof ArrayBuffer) return new Uint8Array(input);
+      return new Uint8Array(input);
+    }
+    function sha256Sync(data) {
+      const msg = toBytes(data);
+      const len = msg.length;
+      const bitLenHi = Math.floor((len * 8) / 0x100000000);
+      const bitLenLo = (len * 8) >>> 0;
+      const padLen = ((len + 9 + 63) & ~63);
+      const padded = new Uint8Array(padLen);
+      padded.set(msg);
+      padded[len] = 0x80;
+      const dv = new DataView(padded.buffer);
+      dv.setUint32(padLen - 8, bitLenHi, false);
+      dv.setUint32(padLen - 4, bitLenLo, false);
+
+      let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+      let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+      const w = new Uint32Array(64);
+
+      for (let i = 0; i < padLen; i += 64) {
+        for (let t = 0; t < 16; t++) w[t] = dv.getUint32(i + t * 4, false);
+        for (let t = 16; t < 64; t++) {
+          const s0 = rotr(w[t - 15], 7) ^ rotr(w[t - 15], 18) ^ (w[t - 15] >>> 3);
+          const s1 = rotr(w[t - 2], 17) ^ rotr(w[t - 2], 19) ^ (w[t - 2] >>> 10);
+          w[t] = (w[t - 16] + s0 + w[t - 7] + s1) >>> 0;
+        }
+        let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+        for (let t = 0; t < 64; t++) {
+          const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+          const ch = (e & f) ^ (~e & g);
+          const temp1 = (h + S1 + ch + SHA_K[t] + w[t]) >>> 0;
+          const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+          const maj = (a & b) ^ (a & c) ^ (b & c);
+          const temp2 = (S0 + maj) >>> 0;
+          h = g; g = f; f = e; e = (d + temp1) >>> 0;
+          d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+        }
+        h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+        h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+      }
+      const out = new Uint8Array(32);
+      const outDv = new DataView(out.buffer);
+      outDv.setUint32(0, h0, false); outDv.setUint32(4, h1, false);
+      outDv.setUint32(8, h2, false); outDv.setUint32(12, h3, false);
+      outDv.setUint32(16, h4, false); outDv.setUint32(20, h5, false);
+      outDv.setUint32(24, h6, false); outDv.setUint32(28, h7, false);
+      return out;
+    }
+    function hmacSha256Sync(keyBytes, data) {
+      let k = toBytes(keyBytes);
+      if (k.length > 64) k = sha256Sync(k);
+      const ipad = new Uint8Array(64 + toBytes(data).length);
+      const opad = new Uint8Array(64 + 32);
+      ipad.fill(0x36, 0, 64);
+      opad.fill(0x5c, 0, 64);
+      for (let i = 0; i < k.length; i++) { ipad[i] ^= k[i]; opad[i] ^= k[i]; }
+      ipad.set(toBytes(data), 64);
+      opad.set(sha256Sync(ipad), 64);
+      return sha256Sync(opad);
+    }
+
+    // AES-256 + GCM
+    const SBOX = new Uint8Array([
+      0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
+      0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
+      0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
+      0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
+      0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
+      0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
+      0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
+      0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
+      0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
+      0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
+      0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
+      0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
+      0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
+      0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
+      0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
+      0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16
+    ]);
+    const RCON = [0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36];
+    function xtime(a) { return ((a << 1) ^ ((a & 0x80) ? 0x1b : 0)) & 0xff; }
+    function aesExpandKey(keyBytes) {
+      const nk = keyBytes.length / 4;
+      const nr = nk + 6;
+      const w = new Uint32Array(4 * (nr + 1));
+      const dv = new DataView(keyBytes.buffer, keyBytes.byteOffset, keyBytes.byteLength);
+      for (let i = 0; i < nk; i++) w[i] = dv.getUint32(i * 4, false);
+      for (let i = nk; i < w.length; i++) {
+        let temp = w[i - 1];
+        if (i % nk === 0) {
+          temp = (SBOX[(temp >>> 16) & 0xff] << 24) | (SBOX[(temp >>> 8) & 0xff] << 16) |
+                 (SBOX[temp & 0xff] << 8) | SBOX[(temp >>> 24) & 0xff];
+          temp ^= (RCON[(i / nk) - 1] << 24);
+        } else if (nk > 6 && i % nk === 4) {
+          temp = (SBOX[(temp >>> 24) & 0xff] << 24) | (SBOX[(temp >>> 16) & 0xff] << 16) |
+                 (SBOX[(temp >>> 8) & 0xff] << 8) | SBOX[temp & 0xff];
+        }
+        w[i] = (w[i - nk] ^ temp) >>> 0;
+      }
+      return { w, nr };
+    }
+    function aesEncryptBlock(ks, input) {
+      const s = new Uint8Array(input);
+      const { w, nr } = ks;
+      function addRoundKey(round) {
+        for (let c = 0; c < 4; c++) {
+          const k = w[round * 4 + c];
+          s[c * 4] ^= (k >>> 24) & 0xff; s[c * 4 + 1] ^= (k >>> 16) & 0xff;
+          s[c * 4 + 2] ^= (k >>> 8) & 0xff; s[c * 4 + 3] ^= k & 0xff;
+        }
+      }
+      addRoundKey(0);
+      for (let round = 1; round <= nr; round++) {
+        for (let i = 0; i < 16; i++) s[i] = SBOX[s[i]];
+        let t = s[1]; s[1] = s[5]; s[5] = s[9]; s[9] = s[13]; s[13] = t;
+        t = s[2]; s[2] = s[10]; s[10] = t; t = s[6]; s[6] = s[14]; s[14] = t;
+        t = s[15]; s[15] = s[11]; s[11] = s[7]; s[7] = s[3]; s[3] = t;
+        if (round < nr) {
+          for (let c = 0; c < 4; c++) {
+            const idx = c * 4;
+            const a0 = s[idx], a1 = s[idx + 1], a2 = s[idx + 2], a3 = s[idx + 3];
+            const u = a0 ^ a1 ^ a2 ^ a3;
+            s[idx] ^= u ^ xtime(a0 ^ a1);
+            s[idx + 1] ^= u ^ xtime(a1 ^ a2);
+            s[idx + 2] ^= u ^ xtime(a2 ^ a3);
+            s[idx + 3] ^= u ^ xtime(a3 ^ a0);
+          }
+        }
+        addRoundKey(round);
+      }
+      return s;
+    }
+    function gfMul(x, y) {
+      const z = new Uint8Array(16);
+      const v = new Uint8Array(y);
+      for (let i = 0; i < 16; i++) {
+        const xb = x[i];
+        for (let b = 7; b >= 0; b--) {
+          if ((xb >>> b) & 1) { for (let k = 0; k < 16; k++) z[k] ^= v[k]; }
+          const lsb = v[15] & 1;
+          for (let k = 15; k > 0; k--) v[k] = (v[k] >>> 1) | ((v[k - 1] & 1) << 7);
+          v[0] = (v[0] >>> 1) ^ (lsb ? 0xe1 : 0);
+        }
+      }
+      return z;
+    }
+    function ghash(h, cipherBytes) {
+      let y = new Uint8Array(16);
+      for (let off = 0; off < cipherBytes.length; off += 16) {
+        const end = Math.min(off + 16, cipherBytes.length);
+        for (let i = 0; i < end - off; i++) y[i] ^= cipherBytes[off + i];
+        y = gfMul(y, h);
+      }
+      const lenBlock = new Uint8Array(16);
+      const dv = new DataView(lenBlock.buffer);
+      dv.setUint32(8, Math.floor((cipherBytes.length * 8) / 0x100000000), false);
+      dv.setUint32(12, (cipherBytes.length * 8) >>> 0, false);
+      for (let i = 0; i < 16; i++) y[i] ^= lenBlock[i];
+      return gfMul(y, h);
+    }
+    function aesGcmCrypt(keyBytes, ivBytes, inputBytes, encryptMode) {
+      const ks = aesExpandKey(keyBytes);
+      const h = aesEncryptBlock(ks, new Uint8Array(16));
+      let j0;
+      if (ivBytes.length === 12) {
+        j0 = new Uint8Array(16);
+        j0.set(ivBytes, 0);
+        j0[15] = 1;
+      } else {
+        j0 = ghash(h, ivBytes);
+      }
+      const s0 = aesEncryptBlock(ks, j0);
+      const ctr = new Uint8Array(j0);
+      function incCtr() {
+        for (let i = 15; i >= 12; i--) {
+          ctr[i] = (ctr[i] + 1) & 0xff;
+          if (ctr[i] !== 0) break;
+        }
+      }
+      function gctr(data) {
+        const out = new Uint8Array(data.length);
+        for (let off = 0; off < data.length; off += 16) {
+          incCtr();
+          const pad = aesEncryptBlock(ks, ctr);
+          const n = Math.min(16, data.length - off);
+          for (let i = 0; i < n; i++) out[off + i] = data[off + i] ^ pad[i];
+        }
+        return out;
+      }
+      if (encryptMode) {
+        const cipher = gctr(inputBytes);
+        const tag = ghash(h, cipher);
+        for (let i = 0; i < 16; i++) tag[i] ^= s0[i];
+        const out = new Uint8Array(cipher.length + 16);
+        out.set(cipher, 0);
+        out.set(tag, cipher.length);
+        return out;
+      } else {
+        if (inputBytes.length < 16) throw new Error('Invalid AES-GCM ciphertext');
+        const cipher = inputBytes.subarray(0, inputBytes.length - 16);
+        const recvTag = inputBytes.subarray(inputBytes.length - 16);
+        const calcTag = ghash(h, cipher);
+        let diff = 0;
+        for (let i = 0; i < 16; i++) diff |= (calcTag[i] ^ s0[i] ^ recvTag[i]);
+        if (diff !== 0) throw new Error('AES-GCM tag mismatch');
+        return gctr(cipher);
+      }
+    }
+
+    // ECDH P-256 (BigInt Jacobian arithmetic)
+    const P256_P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn;
+    const P256_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+    const P256_B = 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn;
+    const P256_GX = 0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296n;
+    const P256_GY = 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5n;
+
+    function modP(a) { const r = a % P256_P; return r >= 0n ? r : r + P256_P; }
+    function modPow(base, exp, mod) {
+      let res = 1n, b = base % mod, e = exp;
+      if (b < 0n) b += mod;
+      while (e > 0n) {
+        if (e & 1n) res = (res * b) % mod;
+        b = (b * b) % mod;
+        e >>= 1n;
+      }
+      return res;
+    }
+    function bytesToBigInt(bytes) {
+      let r = 0n;
+      for (let i = 0; i < bytes.length; i++) r = (r << 8n) | BigInt(bytes[i]);
+      return r;
+    }
+    function bigIntTo32Bytes(n) {
+      const out = new Uint8Array(32);
+      let v = n;
+      for (let i = 31; i >= 0; i--) { out[i] = Number(v & 0xffn); v >>= 8n; }
+      return out;
+    }
+    function b64UrlEncode(bytes) {
+      let s = '';
+      for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+      return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+    }
+    function b64UrlDecode(str) {
+      let s = String(str).replace(/-/g, '+').replace(/_/g, '/');
+      while (s.length % 4 !== 0) s += '=';
+      const bin = atob(s);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+    function jacDouble(p) {
+      const [X1, Y1, Z1] = p;
+      if (Z1 === 0n || Y1 === 0n) return [0n, 1n, 0n];
+      const Z1sq = modP(Z1 * Z1);
+      const Y1sq = modP(Y1 * Y1);
+      const S = modP(4n * X1 * Y1sq);
+      const M = modP(3n * modP((X1 - Z1sq) * (X1 + Z1sq))); // a = -3
+      const X3 = modP(M * M - 2n * S);
+      const Y14 = modP(Y1sq * Y1sq);
+      const Y3 = modP(M * (S - X3) - 8n * Y14);
+      const Z3 = modP(2n * Y1 * Z1);
+      return [X3, Y3, Z3];
+    }
+    function jacAdd(p, q) {
+      const [X1, Y1, Z1] = p;
+      const [X2, Y2, Z2] = q;
+      if (Z1 === 0n) return q;
+      if (Z2 === 0n) return p;
+      const Z1sq = modP(Z1 * Z1), Z2sq = modP(Z2 * Z2);
+      const U1 = modP(X1 * Z2sq), U2 = modP(X2 * Z1sq);
+      const S1 = modP(Y1 * Z2 * Z2sq), S2 = modP(Y2 * Z1 * Z1sq);
+      if (U1 === U2) return S1 === S2 ? jacDouble(p) : [0n, 1n, 0n];
+      const H = modP(U2 - U1), R = modP(S2 - S1);
+      const H2 = modP(H * H), H3 = modP(H * H2);
+      const U1H2 = modP(U1 * H2);
+      const X3 = modP(R * R - H3 - 2n * U1H2);
+      const Y3 = modP(R * (U1H2 - X3) - S1 * H3);
+      const Z3 = modP(H * Z1 * Z2);
+      return [X3, Y3, Z3];
+    }
+    function scalarMul(k, ax, ay) {
+      let res = [0n, 1n, 0n];
+      let base = [ax, ay, 1n];
+      let s = k;
+      while (s > 0n) {
+        if (s & 1n) res = jacAdd(res, base);
+        base = jacDouble(base);
+        s >>= 1n;
+      }
+      if (res[2] === 0n) throw new Error('Point at infinity');
+      const zInv = modPow(res[2], P256_P - 2n, P256_P);
+      const zInv2 = modP(zInv * zInv);
+      return { x: modP(res[0] * zInv2), y: modP(res[1] * zInv * zInv2) };
+    }
+    function validatePoint(x, y) {
+      if (x <= 0n || x >= P256_P || y <= 0n || y >= P256_P) throw new Error('Invalid EC point');
+      const lhs = modP(y * y);
+      const rhs = modP(modP(modP(x * x) * x) - 3n * x + P256_B);
+      if (lhs !== rhs) throw new Error('Point not on P-256 curve');
+    }
+
+    return {
+      __isFallback: true,
+      async digest(alg, data) {
+        return sha256Sync(toBytes(data)).buffer;
+      },
+      async importKey(format, keyData, algorithm, extractable, usages) {
+        const name = typeof algorithm === 'string' ? algorithm : algorithm.name;
+        if (name === 'HMAC' || name === 'AES-GCM' || name === 'PBKDF2') {
+          return { type: 'secret', algorithm, raw: new Uint8Array(toBytes(keyData)) };
+        }
+        if (name === 'ECDH') {
+          if (format === 'raw') {
+            const b = toBytes(keyData);
+            if (b.length !== 65 || b[0] !== 0x04) throw new Error('Invalid uncompressed EC point');
+            const x = bytesToBigInt(b.subarray(1, 33));
+            const y = bytesToBigInt(b.subarray(33, 65));
+            validatePoint(x, y);
+            return { type: 'public', algorithm, x, y, raw: new Uint8Array(b) };
+          }
+          if (format === 'jwk') {
+            const x = bytesToBigInt(b64UrlDecode(keyData.x));
+            const y = bytesToBigInt(b64UrlDecode(keyData.y));
+            validatePoint(x, y);
+            const raw = new Uint8Array(65);
+            raw[0] = 0x04;
+            raw.set(bigIntTo32Bytes(x), 1);
+            raw.set(bigIntTo32Bytes(y), 33);
+            if (keyData.d) {
+              const d = bytesToBigInt(b64UrlDecode(keyData.d));
+              return { type: 'private', algorithm, d, x, y, jwk: { ...keyData } };
+            }
+            return { type: 'public', algorithm, x, y, raw };
+          }
+        }
+        throw new Error('Unsupported importKey in JS fallback');
+      },
+      async sign(alg, key, data) {
+        return hmacSha256Sync(key.raw, toBytes(data)).buffer;
+      },
+      async encrypt(alg, key, data) {
+        return aesGcmCrypt(key.raw, toBytes(alg.iv), toBytes(data), true).buffer;
+      },
+      async decrypt(alg, key, data) {
+        return aesGcmCrypt(key.raw, toBytes(alg.iv), toBytes(data), false).buffer;
+      },
+      async deriveBits(alg, baseKey, lengthBits) {
+        const name = typeof alg === 'string' ? alg : alg.name;
+        if (name === 'ECDH') {
+          const pub = alg.public;
+          const pt = scalarMul(baseKey.d, pub.x, pub.y);
+          return bigIntTo32Bytes(pt.x).subarray(0, lengthBits / 8).buffer;
+        }
+        if (name === 'PBKDF2') {
+          const dkLen = lengthBits / 8;
+          const salt = toBytes(alg.salt);
+          const iters = alg.iterations || 1;
+          const out = new Uint8Array(dkLen);
+          const blockCount = Math.ceil(dkLen / 32);
+          for (let b = 1; b <= blockCount; b++) {
+            const sBlock = new Uint8Array(salt.length + 4);
+            sBlock.set(salt, 0);
+            new DataView(sBlock.buffer).setUint32(salt.length, b, false);
+            let u = hmacSha256Sync(baseKey.raw, sBlock);
+            const t = new Uint8Array(u);
+            for (let c = 1; c < iters; c++) {
+              u = hmacSha256Sync(baseKey.raw, u);
+              for (let j = 0; j < 32; j++) t[j] ^= u[j];
+            }
+            const copyLen = Math.min(32, dkLen - (b - 1) * 32);
+            out.set(t.subarray(0, copyLen), (b - 1) * 32);
+          }
+          return out.buffer;
+        }
+        throw new Error('Unsupported deriveBits in JS fallback');
+      },
+      async generateKey(alg, extractable, usages) {
+        const rnd = new Uint8Array(32);
+        let d = 0n;
+        do {
+          globalScope.crypto.getRandomValues(rnd);
+          d = bytesToBigInt(rnd);
+        } while (d < 1n || d >= P256_N);
+        const pt = scalarMul(d, P256_GX, P256_GY);
+        const xb = bigIntTo32Bytes(pt.x);
+        const yb = bigIntTo32Bytes(pt.y);
+        const db = bigIntTo32Bytes(d);
+        const raw = new Uint8Array(65);
+        raw[0] = 0x04; raw.set(xb, 1); raw.set(yb, 33);
+        const jwk = {
+          kty: 'EC', crv: 'P-256', ext: true,
+          key_ops: ['deriveBits'],
+          x: b64UrlEncode(xb), y: b64UrlEncode(yb), d: b64UrlEncode(db)
+        };
+        return {
+          publicKey: { type: 'public', algorithm: alg, raw, x: pt.x, y: pt.y },
+          privateKey: { type: 'private', algorithm: alg, d, x: pt.x, y: pt.y, jwk }
+        };
+      },
+      async exportKey(format, key) {
+        if (format === 'raw') return key.raw.buffer;
+        if (format === 'jwk') return { ...key.jwk };
+        throw new Error('Unsupported exportKey format');
+      }
+    };
+  }
+
+  const canJsFallback = typeof BigInt === 'function'
+    && !!(globalScope.crypto && typeof globalScope.crypto.getRandomValues === 'function');
+  const subtle = (nativeSubtle && typeof nativeSubtle.generateKey === 'function'
+    && typeof nativeSubtle.deriveBits === 'function'
+    && typeof nativeSubtle.importKey === 'function')
+    ? nativeSubtle
+    : (canJsFallback ? createJsSubtleFallback() : null);
 
   const CURVE = { name: 'ECDH', namedCurve: 'P-256' };
   const TXT = new TextEncoder();
@@ -48,8 +481,18 @@
       && typeof subtle.importKey === 'function');
   }
 
+  function isFallbackMode() {
+    return !!(subtle && subtle.__isFallback);
+  }
+
   function diagnose() {
-    if (available()) return { ok: true };
+    if (available()) {
+      return {
+        ok: true,
+        mode: isFallbackMode() ? 'js-fallback' : 'webcrypto',
+        secureContext: !isFallbackMode()
+      };
+    }
     const isSec = typeof globalScope.isSecureContext !== 'undefined' ? globalScope.isSecureContext : null;
     const proto = globalScope.location ? globalScope.location.protocol : '';
     const host = globalScope.location ? globalScope.location.hostname : '';
@@ -452,6 +895,7 @@
       let chain;
       let counter;
       let skipped;
+      let rederivedPast = false;
       if (fresh) {
         const priv = await resolveOwnPrivateKey(sess, entry.tag, identityRecord);
         if (!priv) throw new Error('Ключ рэтчета уже удалён (нет ключа для этого получателя на этом устройстве)');
@@ -469,6 +913,15 @@
         chain = unb64(skippedKey);
         delete skipped[String(entry.n)];
         counter = entry.n;
+      } else if (!fresh && counter > entry.n) {
+        const priv = await resolveOwnPrivateKey(sess, entry.tag, identityRecord);
+        if (priv) {
+          chain = await hkdf(await deriveSecret(priv, entry.ratchet), chainInfo(chatId, entry.ratchet, entry.tag), 32);
+          for (let i = 0; i < entry.n; i++) {
+            chain = await chainNext(chain);
+          }
+          rederivedPast = true;
+        }
       } else {
         while (counter < entry.n) {
           if (Object.keys(skipped).length < MAX_SKIPPED_KEYS) skipped[String(counter)] = b64(chain);
@@ -486,15 +939,17 @@
         throw new Error('Сообщение не расшифровывается: ключ или данные повреждены (AES-GCM auth tag)');
       }
 
-      sess.in[senderKey] = {
-        ratchet: entry.ratchet,
-        tag: entry.tag,
-        chain_key: b64(await chainNext(chain)),
-        counter: entry.n + 1,
-        skipped: skipped
-      };
-      if (sess.out) sess.out.needs_rotate = true;
-      persistSession(username, chatId, sess);
+      if (!rederivedPast) {
+        sess.in[senderKey] = {
+          ratchet: entry.ratchet,
+          tag: entry.tag,
+          chain_key: b64(await chainNext(chain)),
+          counter: entry.n + 1,
+          skipped: skipped
+        };
+        if (sess.out) sess.out.needs_rotate = true;
+        persistSession(username, chatId, sess);
+      }
       return plain;
     });
   }
@@ -716,6 +1171,7 @@
 
   const api = {
     available: available,
+    isFallbackMode: isFallbackMode,
     diagnose: diagnose,
     fingerprint: fingerprint,
     isEncrypted: isEncrypted,
@@ -733,7 +1189,8 @@
     rememberSent: rememberSent,
     cachedSent: cachedSent,
     rememberDecrypted: rememberDecrypted,
-    cachedDecrypted: cachedDecrypted
+    cachedDecrypted: cachedDecrypted,
+    _createJsSubtleFallback: createJsSubtleFallback
   };
 
   globalScope.E2EE = api;

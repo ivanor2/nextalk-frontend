@@ -125,7 +125,7 @@ document.addEventListener('keydown', e => {
         const cachedWs = localStorage.getItem('nt-node') || 'ws://127.0.0.1:3001';
         let wsUrl = cachedWs;
         if (window.location.protocol === 'https:' && wsUrl.startsWith('ws://')) {
-            wsUrl = wsUrl.replace(/^ws:\/\//, 'wss://');
+            wsUrl = wsUrl.replace(/^ws:\/\//, 'wss://').replace('127.0.0.1', 'localhost');
         }
 
         fetch('api/token.php')
@@ -157,6 +157,33 @@ document.addEventListener('keydown', e => {
     });
 })();
 
+// ── Mobile Sidebar Drawer Toggle ────────────────────────────
+(function initMobileSidebarDrawer() {
+    document.addEventListener('DOMContentLoaded', () => {
+        const sidebar = document.getElementById('sidebar');
+        if (!sidebar) return;
+
+        document.querySelectorAll('[data-toggle-sidebar], #mobileSidebarBtn').forEach(btn => {
+            btn.addEventListener('click', e => {
+                e.stopPropagation();
+                sidebar.classList.toggle('open');
+            });
+        });
+
+        document.querySelectorAll('[data-close-sidebar]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                sidebar.classList.remove('open');
+            });
+        });
+
+        document.addEventListener('keydown', e => {
+            if (e.key === 'Escape' && sidebar.classList.contains('open')) {
+                sidebar.classList.remove('open');
+            }
+        });
+    });
+})();
+
 // ── Global E2EE Key Synchronization ─────────────────────────
 (function initGlobalE2EESync() {
     document.addEventListener('DOMContentLoaded', async () => {
@@ -177,7 +204,9 @@ document.addEventListener('keydown', e => {
                     })
                     .then(r => r.json())
                     .then(d => {
-                        if (d && d.ok) sessionStorage.setItem(cacheKey, id.pub);
+                        if (d && d.ok && d.status !== 'mismatch') {
+                            sessionStorage.setItem(cacheKey, id.pub);
+                        }
                     })
                     .catch(() => {});
                 }

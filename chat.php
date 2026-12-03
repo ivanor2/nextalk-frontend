@@ -185,6 +185,8 @@ require __DIR__ . '/templates/partials/head.php';
           <div class="sidebar-tag">@<?= htmlspecialchars($username) ?></div>
         </div>
         <button class="icon-btn" id="themeToggleApp" title="Тема">🌙</button>
+        <a href="settings.php" class="icon-btn text-decoration-none" title="Настройки">⚙️</a>
+        <button type="button" class="icon-btn mobile-only-btn" data-close-sidebar title="Закрыть меню">✕</button>
       </div>
 
       <div class="search-box mt-12" id="searchBox">
@@ -248,6 +250,8 @@ require __DIR__ . '/templates/partials/head.php';
   <main class="chat-area" id="chatArea">
     <!-- Chat Header -->
     <div class="chat-header">
+      <a href="index.php" class="icon-btn mobile-only-btn text-decoration-none mobile-back-btn" title="К чатам">←</a>
+      <button type="button" class="icon-btn mobile-only-btn" data-toggle-sidebar title="Меню и настройки">☰</button>
       <div class="avatar cursor-pointer <?= $isGroup ? 'avatar-group-grad' : '' ?>" id="companionAvatar">
         <?php if ($companionAvatarUrl): ?>
           <img src="<?= htmlspecialchars($companionAvatarUrl) ?>" alt="<?= htmlspecialchars($companionName) ?>"
@@ -284,6 +288,7 @@ require __DIR__ . '/templates/partials/head.php';
           <button class="icon-btn" id="headerAddMemberBtn" title="Добавить участника в группу">➕</button>
         <?php endif; ?>
         <button class="icon-btn" id="refreshBtn" title="Обновить сообщения">↻</button>
+        <a href="settings.php" class="icon-btn mobile-only-btn text-decoration-none" title="Настройки">⚙️</a>
         <button class="icon-btn" id="toggleInfoBtn" title="Информация о чате">ℹ️</button>
       </div>
     </div>
@@ -581,7 +586,6 @@ require __DIR__ . '/templates/partials/head.php';
     offline: <?= $isNodeOffline ? 'true' : 'false' ?>
   };
 </script>
-<script src="assets/js/crypto.js?v=<?= filemtime(__DIR__ . '/assets/js/crypto.js') ?>"></script>
 <script src="assets/js/app.js?v=<?= filemtime(__DIR__ . '/assets/js/app.js') ?>"></script>
 <script src="assets/js/chat.js?v=<?= filemtime(__DIR__ . '/assets/js/chat.js') ?>"></script>
 <?php if (!empty($_GET['error'])): ?>

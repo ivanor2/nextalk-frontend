@@ -50,7 +50,7 @@ $pageTitle = ($totalUnread > 0 ? "($totalUnread) " : '') . 'NexTalk — Месс
 $metaDescription = 'NexTalk — децентрализованный мессенджер с E2E-шифрованием';
 require __DIR__ . '/templates/partials/head.php';
 ?>
-<div class="app" id="app">
+<div class="app app-home" id="app">
 
   <!-- ======= SIDEBAR ======= -->
   <aside class="sidebar" id="sidebar">
@@ -321,7 +321,6 @@ window.APP_CONFIG = {
   offline: <?= $isNodeOffline ? 'true' : 'false' ?>
 };
 </script>
-<script src="assets/js/crypto.js?v=<?= filemtime(__DIR__ . '/assets/js/crypto.js') ?>"></script>
 <script src="assets/js/app.js?v=<?= filemtime(__DIR__ . '/assets/js/app.js') ?>"></script>
 <script src="assets/js/index.js?v=<?= filemtime(__DIR__ . '/assets/js/index.js') ?>"></script>
 </body>

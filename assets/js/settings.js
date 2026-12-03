@@ -86,6 +86,26 @@ document.addEventListener('DOMContentLoaded', () => {
             await E2EE.ensureIdentity(username);
             const info = await E2EE.identityInfo(username);
             if (info && info.public_key) {
+                let syncHint = '';
+                try {
+                    const syncResp = await fetch('api/sync_key.php', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ public_key: info.public_key })
+                    });
+                    const syncData = await syncResp.json();
+                    if (syncData && syncData.status === 'mismatch') {
+                        syncHint = `
+                            <div class="keys-mismatch-warn" style="margin-top:8px; padding:10px 12px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.35); border-radius:8px; font-size:12px; color:#FDE68A;">
+                                ⚠️ Ключ этого устройства отличается от ключа в аккаунте (на сервере сохранён ключ с другого устройства). Импортируйте резервную копию или активируйте этот ключ.
+                                <div style="margin-top:8px;">
+                                    <button type="button" class="btn btn-primary btn-sm-action" id="forceActivateDeviceKeyBtn">🔑 Сделать ключ этого устройства основным</button>
+                                </div>
+                            </div>
+                        `;
+                    }
+                } catch (e) {}
+
                 st.innerHTML = `
                     <div class="keys-info-active">
                         <div class="keys-fp-row">
@@ -93,10 +113,26 @@ document.addEventListener('DOMContentLoaded', () => {
                             <code class="keys-fp-val">${info.fingerprint}</code>
                         </div>
                         <div class="keys-desc-sub">
-                            ✓ Ключи активны на этом устройстве (ECDH P-256 + Double Ratchet)
+                            ✓ Ключи активны на этом устройстве (${diag.mode === 'js-fallback' ? 'Совместимый JS-режим HTTP' : 'ECDH P-256 + Double Ratchet'})
                         </div>
+                        ${syncHint}
                     </div>
                 `;
+
+                document.getElementById('forceActivateDeviceKeyBtn')?.addEventListener('click', async () => {
+                    if (!confirm('Сделать ключ этого устройства основным? Собеседники начнут шифровать новые сообщения для этого устройства.')) return;
+                    const r = await fetch('api/sync_key.php', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ public_key: info.public_key, force: true })
+                    });
+                    const d = await r.json();
+                    if (d && d.ok) {
+                        sessionStorage.setItem('nt_pub_synced_' + username, info.public_key);
+                        showToast('✅ Ключ устройства активирован', 'success');
+                        refreshKeysStatus();
+                    }
+                });
             }
         } catch (e) {
             st.textContent = 'Ошибка загрузки статуса ключей: ' + e.message;
@@ -150,7 +186,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 await fetch('api/sync_key.php', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ public_key: res.public_key })
+                    body: JSON.stringify({ public_key: res.public_key, force: true })
                 }).catch(() => {});
 
                 showToast('✅ Ключи импортированы', 'success');
@@ -174,7 +210,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 await fetch('api/sync_key.php', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ public_key: fresh.pub })
+                    body: JSON.stringify({ public_key: fresh.pub, force: true })
                 }).catch(() => {});
 
                 showToast('🔄 Новая пара ключей создана и сохранена', 'success');

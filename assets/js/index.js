@@ -39,9 +39,9 @@ document.addEventListener('DOMContentLoaded', () => {
     let searchTimer;
 
     if (searchInput && searchDropdown) {
-        searchInput.addEventListener('input', () => {
+        const runSearch = () => {
             clearTimeout(searchTimer);
-            const q = searchInput.value.trim();
+            const q = searchInput.value.trim().replace(/^@+/, '');
             if (q.length < 1) {
                 searchDropdown.innerHTML = '';
                 searchDropdown.classList.remove('visible');
@@ -51,9 +51,17 @@ document.addEventListener('DOMContentLoaded', () => {
                 try {
                     const resp = await fetch(`api/search_users.php?q=${encodeURIComponent(q)}`);
                     const users = await resp.json();
-                    renderSearchResults(users);
-                } catch (e) { }
+                    renderSearchResults(Array.isArray(users) ? users : []);
+                } catch (e) {
+                    searchDropdown.innerHTML = '<div class="search-no-result">Ошибка поиска</div>';
+                    searchDropdown.classList.add('visible');
+                }
             }, 250);
+        };
+
+        searchInput.addEventListener('input', runSearch);
+        searchInput.addEventListener('focus', () => {
+            if (searchInput.value.trim().length >= 1) runSearch();
         });
 
         document.addEventListener('click', e => {
@@ -179,7 +187,8 @@ document.addEventListener('DOMContentLoaded', () => {
     setInterval(() => wsSend({ type: 'ping' }), 30000);
 
     // ── Live Chat Updates & Polling ──────────────────────────
-    setInterval(fetchChatsList, 4000);
+    fetchChatsList();
+    setInterval(fetchChatsList, 3500);
     window.addEventListener('focus', fetchChatsList);
     document.addEventListener('visibilitychange', () => {
         if (!document.hidden) fetchChatsList();
@@ -425,8 +434,8 @@ function updateChatListItem(msg) {
         }
 
         // Move to top of chat list (after header/top-bar)
-        const topBar = chatList.querySelector('.chat-list-top');
-        if (topBar && topBar.nextSibling !== chatItem) {
+        const topBar = chatList.querySelector('.offline-mode-pill') || chatList.querySelector('.chat-list-top');
+        if (topBar && topBar.nextElementSibling !== chatItem) {
             topBar.after(chatItem);
         }
 
@@ -455,6 +464,9 @@ async function fetchChatsList() {
         const resp = await fetch('api/get_chats.php?t=' + Date.now());
         const data = await resp.json();
         if (data.ok && Array.isArray(data.chats)) {
+            if (!data.offline) {
+                document.querySelector('.offline-mode-pill')?.remove();
+            }
             renderChatsList(data.chats);
             if (data.offline) {
                 updateNodeStatus('error', 'Автономный режим');
@@ -489,8 +501,14 @@ function renderChatsList(chats) {
 
     if (existingEmpty) existingEmpty.remove();
 
+    const activeIds = new Set(chats.map(c => String(c.id)));
+    chatList.querySelectorAll('.chat-item[data-chat-id]').forEach(el => {
+        if (!activeIds.has(String(el.dataset.chatId))) el.remove();
+    });
+
     let totalUnread = 0;
-    let lastAnchor = topBar;
+    const offlinePill = chatList.querySelector('.offline-mode-pill');
+    let lastAnchor = offlinePill || topBar;
 
     chats.forEach(chat => {
         const isGroup = (chat.type || 'private') === 'group';
@@ -559,7 +577,7 @@ function renderChatsList(chats) {
 
         // Reorder DOM so that items follow chats array order strictly (most recent at top!)
         if (lastAnchor) {
-            if (lastAnchor.nextSibling !== item) {
+            if (lastAnchor.nextElementSibling !== item) {
                 lastAnchor.after(item);
             }
             lastAnchor = item;
@@ -578,6 +596,7 @@ function handleWsMessage(msg) {
     switch (msg.type) {
         case 'auth_ok':
             updateNodeStatus('connected', wsCurrentUrl.replace(/^wss?:\/\//, ''));
+            fetchChatsList();
             break;
         case 'kicked':
         case 'auth_error':

@@ -15,15 +15,38 @@ $method = $_SERVER['REQUEST_METHOD'];
 if ($method === 'POST') {
     $input = json_decode(file_get_contents('php://input'), true) ?? $_POST;
     $publicKey = trim($input['public_key'] ?? '');
+    $force = !empty($input['force']);
 
     if (!$publicKey) {
         Helpers::json(['ok' => false, 'error' => 'public_key обязателен'], 400);
     }
 
+    $myResp = callAuthApi('GET', '/profile', null, true);
+    $serverKey = trim($myResp['user']['public_key'] ?? '');
+
+    if ($serverKey !== '' && $serverKey === $publicKey) {
+        $_SESSION['public_key'] = $publicKey;
+        Helpers::json(['ok' => true, 'status' => 'matched', 'public_key' => $publicKey]);
+    }
+
+    if ($serverKey !== '' && $serverKey !== $publicKey && !$force) {
+        // Не перезаписываем существующий ключ аккаунта молча с нового устройства
+        Helpers::json([
+            'ok' => true,
+            'status' => 'mismatch',
+            'public_key' => $publicKey,
+            'server_public_key' => $serverKey
+        ]);
+    }
+
     $response = callAuthApi('PUT', '/profile', ['public_key' => $publicKey], true);
     if (!empty($response['ok'])) {
         $_SESSION['public_key'] = $publicKey;
-        Helpers::json(['ok' => true, 'public_key' => $publicKey]);
+        Helpers::json([
+            'ok' => true,
+            'status' => $serverKey === '' ? 'initialized' : 'updated',
+            'public_key' => $publicKey
+        ]);
     } else {
         Helpers::json(['ok' => false, 'error' => $response['error'] ?? 'Ошибка синхронизации ключа'], 500);
     }

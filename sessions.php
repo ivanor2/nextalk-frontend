@@ -92,6 +92,11 @@ require __DIR__ . '/templates/partials/head.php';
 
     <!-- MAIN AREA -->
     <main class="chat-area overflow-y-auto">
+        <div class="mobile-topbar">
+            <button type="button" class="icon-btn" data-toggle-sidebar title="Меню">☰</button>
+            <div class="mobile-topbar-title">📱 Сеансы</div>
+            <a href="settings.php" class="icon-btn text-decoration-none" title="Настройки">⚙️</a>
+        </div>
         <div class="page-content">
             <div class="page-header flex-between-wrap">
                 <div>

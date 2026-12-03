@@ -41,6 +41,11 @@ require __DIR__ . '/templates/partials/head.php';
     ?>
 
     <main class="chat-area overflow-y-auto">
+        <div class="mobile-topbar">
+            <button type="button" class="icon-btn" data-toggle-sidebar title="Меню">☰</button>
+            <div class="mobile-topbar-title">⚙️ Настройки</div>
+            <a href="index.php" class="btn btn-ghost btn-pill-xs text-decoration-none">💬 Чаты</a>
+        </div>
         <div class="page-content">
             <div class="page-header">
                 <h1 class="page-title">⚙️ Настройки</h1>
@@ -173,7 +178,6 @@ window.SETTINGS_CONFIG = {
     username: <?= json_encode($username) ?>
 };
 </script>
-<script src="assets/js/crypto.js?v=<?= filemtime(__DIR__ . '/assets/js/crypto.js') ?>"></script>
 <script src="assets/js/app.js?v=<?= filemtime(__DIR__ . '/assets/js/app.js') ?>"></script>
 <script src="assets/js/settings.js?v=<?= filemtime(__DIR__ . '/assets/js/settings.js') ?>"></script>
 </body>

@@ -53,8 +53,13 @@ $isTunnel = (isset($_SERVER['HTTP_HOST']) && str_ends_with($_SERVER['HTTP_HOST']
 $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
     || (!empty($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https');
 
+$hostHeader = $_SERVER['HTTP_HOST'] ?? '';
+$hostOnly = preg_replace('/:\d+$/', '', $hostHeader);
+$isLocalDomain = in_array($hostOnly, ['', 'localhost', '127.0.0.1', 'nextalk-frontend'], true);
+
 $tunnelWs = getenv('TUNNEL_WS_URL') ?: 'wss://nextalk-dev.loca.lt';
-$localWs = getenv('WS_NODE_URL') ?: ($isHttps ? 'wss://localhost:3001' : 'ws://127.0.0.1:3001');
+$defaultWsHost = $isLocalDomain ? ($isHttps ? 'localhost' : '127.0.0.1') : $hostOnly;
+$localWs = getenv('WS_NODE_URL') ?: (($isHttps ? 'wss://' : 'ws://') . $defaultWsHost . ':3001');
 
 if (!defined('WS_NODE_URL')) {
     define('WS_NODE_URL', $isTunnel ? $tunnelWs : $localWs);

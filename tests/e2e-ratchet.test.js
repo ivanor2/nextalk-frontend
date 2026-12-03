@@ -56,7 +56,7 @@ test('модуль доступен, identity-ключи стабильны и f
   assert.equal(again.pub, first.pub, 'повторный вызов не создаёт новую пару');
 });
 
-test('личный чат: ciphertext/nonce отправляются, plaintext не виден, PFS-рэтчет в обе стороны', async () => {
+test('личный чат: ciphertext/nonce отправляются, plaintext не в иден, PFS-рэтчет в обе стороны', async () => {
   const alice = makeDevice('alice');
   const bob = makeDevice('bob');
   const aliceIdentity = await alice.run(() => E2EE.ensureIdentity('alice'));
@@ -243,4 +243,68 @@ test('isEncrypted и decryptSafe корректно определяют и об
   assert.equal(safeCipher.encrypted, true);
   assert.equal(safeCipher.success, true);
   assert.equal(safeCipher.plaintext, 'Привет, мир!');
+});
+
+test('повторная расшифровка старого сообщения при потере кэша восстанавливается без сбоя рэтчета', async () => {
+  const alice = makeDevice('alice');
+  const bob = makeDevice('bob');
+  const bobIdentity = await bob.run(() => E2EE.ensureIdentity('bob'));
+  const CHAT = 123;
+
+  const m1 = await alice.run(() => E2EE.encrypt(CHAT, 'private', [{ id: BOB, pub: bobIdentity.pub }], 'Первое', 'alice'));
+  const m2 = await alice.run(() => E2EE.encrypt(CHAT, 'private', [{ id: BOB, pub: bobIdentity.pub }], 'Второе', 'alice'));
+  const m3 = await alice.run(() => E2EE.encrypt(CHAT, 'private', [{ id: BOB, pub: bobIdentity.pub }], 'Третье', 'alice'));
+
+  assert.equal(await bob.run(() => E2EE.decrypt(CHAT, ALICE, m1, 'bob', BOB)), 'Первое');
+  assert.equal(await bob.run(() => E2EE.decrypt(CHAT, ALICE, m2, 'bob', BOB)), 'Второе');
+
+  // Имитируем потерю кэша расшифрованных сообщений на клиенте
+  bob.data.delete('nt-e2e-decrypted-cache-v1');
+
+  // Должны успешно расшифроваться как уже прочитанное m1, так и следующее m3
+  assert.equal(await bob.run(() => E2EE.decrypt(CHAT, ALICE, m1, 'bob', BOB)), 'Первое');
+  assert.equal(await bob.run(() => E2EE.decrypt(CHAT, ALICE, m3, 'bob', BOB)), 'Третье');
+});
+
+test('JS-fallback (HTTP на мобильных без crypto.subtle) полностью совместим с WebCrypto', async () => {
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'assets', 'js', 'crypto.js'), 'utf8');
+
+  const phoneStorageMap = new Map();
+  const phoneSandbox = {
+    crypto: { getRandomValues: (arr) => globalThis.crypto.getRandomValues(arr) }, // БЕЗ subtle!
+    location: { protocol: 'http:', hostname: '192.168.1.50' },
+    isSecureContext: false,
+    localStorage: {
+      getItem: (k) => (phoneStorageMap.has(String(k)) ? phoneStorageMap.get(String(k)) : null),
+      setItem: (k, v) => phoneStorageMap.set(String(k), String(v)),
+      removeItem: (k) => phoneStorageMap.delete(String(k)),
+      clear: () => phoneStorageMap.clear()
+    },
+    TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, DataView, Math, BigInt, JSON, Map, Promise, Error, Object, Array, String, Number, Boolean,
+    btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+    atob: (s) => Buffer.from(s, 'base64').toString('binary')
+  };
+  phoneSandbox.globalThis = phoneSandbox;
+  vm.runInNewContext(src, phoneSandbox);
+  const PhoneE2EE = phoneSandbox.E2EE;
+
+  assert.equal(PhoneE2EE.available(), true);
+  assert.equal(PhoneE2EE.isFallbackMode(), true);
+  assert.equal(PhoneE2EE.diagnose().ok, true);
+
+  const pc = makeDevice('alice');
+  const pcId = await pc.run(() => E2EE.ensureIdentity('alice'));
+  const phoneId = await PhoneE2EE.ensureIdentity('bob');
+
+  // PC (WebCrypto) -> Phone (JS fallback)
+  const msgFromPc = await pc.run(() => E2EE.encrypt(77, 'private', [{ id: BOB, pub: phoneId.pub }], 'С ПК на телефон!', 'alice'));
+  const decOnPhone = await PhoneE2EE.decrypt(77, ALICE, msgFromPc, 'bob', BOB);
+  assert.equal(decOnPhone, 'С ПК на телефон!');
+
+  // Phone (JS fallback) -> PC (WebCrypto)
+  const msgFromPhone = await PhoneE2EE.encrypt(77, 'private', [{ id: ALICE, pub: pcId.pub }], 'С телефона на ПК!', 'bob');
+  const decOnPc = await pc.run(() => E2EE.decrypt(77, BOB, msgFromPhone, 'alice', ALICE));
+  assert.equal(decOnPc, 'С телефона на ПК!');
 });

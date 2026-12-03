@@ -239,6 +239,9 @@ function renderMessage(msg) {
         if (!displayText && isMe && msg.id) {
             displayText = E2EE.cachedSent(chatId, msg.id, curUsername);
         }
+        if (!displayText && window.E2EE && typeof E2EE.cachedDecrypted === 'function') {
+            displayText = E2EE.cachedDecrypted(curUsername, rawContent, curUserId);
+        }
         if (displayText) {
             bubbleBody = renderBubbleContent(displayText) + '<span class="msg-e2e-lock" title="🔐 Сквозное шифрование E2EE (расшифровано)">🔒</span>';
         } else {
@@ -272,6 +275,7 @@ function renderMessage(msg) {
                 if (bubble) {
                     bubble.innerHTML = renderBubbleContent(plain) + '<span class="msg-e2e-lock" title="🔐 Сквозное шифрование E2EE (расшифровано)">🔒</span>';
                 }
+                saveClientMessageBackup(chatId, { ...msg, plaintext: plain }, true);
             } catch (err) {
                 const bubble = div.querySelector('.msg-bubble');
                 if (bubble) {
@@ -283,18 +287,19 @@ function renderMessage(msg) {
 
     const atBottom = wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight < 140;
     if (atBottom || isMe) scrollToBottom(true);
-    saveClientMessageBackup(chatId, msg);
+    saveClientMessageBackup(chatId, displayText ? { ...msg, plaintext: displayText } : msg);
 }
 
 // ── Client-side Message Backup & Offline Cache ──────────────
-function saveClientMessageBackup(chatId, msg) {
+function saveClientMessageBackup(chatId, msg, updatePlaintext = false) {
     if (!chatId || !msg || !msg.content) return;
     try {
         const key = `nt-client-chat-history-${chatId}`;
         const raw = safeStorage.get(key);
         const list = raw ? JSON.parse(raw) : [];
         const msgId = msg.id || ('ws-' + Date.now());
-        if (!list.some(m => String(m.id) === String(msgId))) {
+        const existingIdx = list.findIndex(m => String(m.id) === String(msgId) || (m.content === msg.content && msg.plaintext));
+        if (existingIdx === -1) {
             list.push({
                 id: msgId,
                 sender: msg.sender || msg.username || '',
@@ -303,7 +308,10 @@ function saveClientMessageBackup(chatId, msg) {
                 plaintext: msg.plaintext || null,
                 timestamp: msg.timestamp || msg.created_at || new Date().toISOString()
             });
-            if (list.length > 200) list.shift();
+            if (list.length > 80) list.splice(0, list.length - 80);
+            safeStorage.set(key, JSON.stringify(list));
+        } else if (updatePlaintext && msg.plaintext && !list[existingIdx].plaintext) {
+            list[existingIdx].plaintext = msg.plaintext;
             safeStorage.set(key, JSON.stringify(list));
         }
     } catch (e) { }
@@ -703,6 +711,9 @@ async function sendTextMessage(customText = null) {
             if (isEncryptedMsg && dbId) {
                 E2EE.rememberSent(chatId, dbId, content, curUsername);
             }
+            if (isEncryptedMsg && window.E2EE && typeof E2EE.rememberDecrypted === 'function') {
+                E2EE.rememberDecrypted(curUsername, outgoingContent, content, curUserId);
+            }
 
             renderMessage({
                 id: dbId,
@@ -972,9 +983,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const searchDropdown = document.getElementById('searchDropdown');
     let searchTimer;
     if (searchInput && searchDropdown) {
-        searchInput.addEventListener('input', () => {
+        const runSearch = () => {
             clearTimeout(searchTimer);
-            const q = searchInput.value.trim();
+            const q = searchInput.value.trim().replace(/^@+/, '');
             if (q.length < 1) {
                 searchDropdown.innerHTML = '';
                 searchDropdown.classList.remove('visible');
@@ -984,7 +995,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 try {
                     const resp = await fetch(`api/search_users.php?q=${encodeURIComponent(q)}`);
                     const users = await resp.json();
-                    if (!users.length) {
+                    if (!Array.isArray(users) || !users.length) {
                         searchDropdown.innerHTML = '<div class="search-no-result">Никого не найдено</div>';
                         searchDropdown.classList.add('visible');
                         return;
@@ -997,7 +1008,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             ? `<div class="result-bio">“${escHtml(u.status_text)}”</div>`
                             : '';
                         return `
-                            <div class="search-result-item" data-id="${u.id}">
+                            <div class="search-result-item" data-id="${u.id}" data-username="${escHtml(u.username)}">
                                 <div class="avatar avatar-sm">${av}</div>
                                 <div class="search-result-info">
                                     <div class="result-name">${escHtml(u.display_name || u.username)} <span class="result-username text-muted">@${escHtml(u.username)}</span></div>
@@ -1012,13 +1023,23 @@ document.addEventListener('DOMContentLoaded', () => {
                             const form = document.createElement('form');
                             form.method = 'POST';
                             form.action = 'api/create_chat.php';
-                            form.innerHTML = `<input type="hidden" name="user_id" value="${item.dataset.id}">`;
+                            form.innerHTML = `
+                                <input type="hidden" name="user_id" value="${escHtml(item.dataset.id)}">
+                                <input type="hidden" name="username" value="${escHtml(item.dataset.username || '')}">
+                            `;
                             document.body.appendChild(form);
                             form.submit();
                         });
                     });
-                } catch (e) { }
+                } catch (e) {
+                    searchDropdown.innerHTML = '<div class="search-no-result">Ошибка поиска</div>';
+                    searchDropdown.classList.add('visible');
+                }
             }, 250);
+        };
+        searchInput.addEventListener('input', runSearch);
+        searchInput.addEventListener('focus', () => {
+            if (searchInput.value.trim().length >= 1) runSearch();
         });
         document.addEventListener('click', e => {
             if (!e.target.closest('#searchBox')) {
@@ -1340,6 +1361,9 @@ async function decryptAllRenderedMessages() {
         if (isMe && msgId) {
             plain = E2EE.cachedSent(chatId, msgId, curUsername);
         }
+        if (!plain && typeof E2EE.cachedDecrypted === 'function') {
+            plain = E2EE.cachedDecrypted(curUsername, raw, curUserId);
+        }
         if (!plain) {
             try {
                 plain = await E2EE.decrypt(chatId, senderId, { ciphertext: raw }, curUsername, curUserId);
@@ -1351,6 +1375,13 @@ async function decryptAllRenderedMessages() {
         if (bubble) {
             if (plain !== null) {
                 bubble.innerHTML = renderBubbleContent(plain) + '<span class="msg-e2e-lock" title="🔐 Сквозное шифрование E2EE (расшифровано)">🔒</span>';
+                saveClientMessageBackup(chatId, {
+                    id: msgId,
+                    sender: el.dataset.sender || '',
+                    sender_id: senderId,
+                    content: raw,
+                    plaintext: plain
+                }, true);
             } else {
                 bubble.innerHTML = '<div class="e2e-encrypted-placeholder"><span class="e2e-lock-icon">🔐</span> <em>Зашифрованное сообщение</em><div class="e2e-sub">Ключ недоступен на этом устройстве</div></div>';
             }
@@ -1377,7 +1408,8 @@ async function initE2EE() {
 
     const curUsername = window.CHAT_CONFIG ? window.CHAT_CONFIG.username : '';
     const isGroup = window.CHAT_CONFIG ? window.CHAT_CONFIG.isGroup : false;
-    const compPub = window.CHAT_CONFIG ? window.CHAT_CONFIG.companionPublicKey : null;
+    const compId = window.CHAT_CONFIG ? window.CHAT_CONFIG.companionId : null;
+    let compPub = window.CHAT_CONFIG ? window.CHAT_CONFIG.companionPublicKey : null;
 
     try {
         const myIdentity = await E2EE.ensureIdentity(curUsername);
@@ -1386,17 +1418,78 @@ async function initE2EE() {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ public_key: myIdentity.pub })
-            }).catch(() => { });
+            })
+            .then(r => r.json())
+            .then(syncData => {
+                if (syncData && syncData.status === 'mismatch') {
+                    const statusEl = document.getElementById('e2eStatusVal');
+                    if (statusEl) {
+                        statusEl.textContent = '⚠️ Ключ устройства не совпадает';
+                        statusEl.className = 'info-row-val text-warning';
+                    }
+                    const wrap = document.getElementById('messagesWrap');
+                    if (wrap && !document.getElementById('e2eMismatchBanner')) {
+                        const banner = document.createElement('div');
+                        banner.id = 'e2eMismatchBanner';
+                        banner.className = 'chat-offline-banner';
+                        banner.innerHTML = `
+                            <span>🔐 Ключ на этом устройстве отличается от ключа аккаунта.</span>
+                            <a href="settings.php" class="btn btn-ghost btn-pill-xs" style="color:inherit; border-color:rgba(245,158,11,0.4);">Импорт</a>
+                            <button type="button" class="btn btn-primary btn-pill-xs" id="syncThisDeviceKeyBtn">Использовать этот ключ</button>
+                        `;
+                        wrap.parentNode.insertBefore(banner, wrap);
+                        document.getElementById('syncThisDeviceKeyBtn')?.addEventListener('click', async () => {
+                            if (!confirm('Сделать ключ этого устройства основным? Новые сообщения будут шифроваться для этого устройства.')) return;
+                            const rr = await fetch('api/sync_key.php', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ public_key: myIdentity.pub, force: true })
+                            });
+                            const dd = await rr.json();
+                            if (dd && dd.ok) {
+                                sessionStorage.setItem('nt_pub_synced_' + curUsername, myIdentity.pub);
+                                banner.remove();
+                                showToast('✅ Ключ устройства активирован', 'success');
+                            }
+                        });
+                    }
+                }
+            })
+            .catch(() => { });
+        }
+
+        // Обновляем свежие публичные ключи собеседника / участников группы (если онлайн)
+        if (!isGroup && compId && !(window.CHAT_CONFIG && window.CHAT_CONFIG.offline)) {
+            try {
+                const kr = await fetch(`api/sync_key.php?user_id=${compId}`);
+                const kd = await kr.json();
+                if (kd && kd.ok && kd.public_key && kd.public_key !== compPub) {
+                    compPub = kd.public_key;
+                    window.CHAT_CONFIG.companionPublicKey = compPub;
+                }
+            } catch (e) {}
+        } else if (isGroup && !(window.CHAT_CONFIG && window.CHAT_CONFIG.offline)) {
+            const members = (window.CHAT_CONFIG && window.CHAT_CONFIG.members) || [];
+            await Promise.all(members.map(async m => {
+                if (!m.public_key && m.user_id) {
+                    try {
+                        const kr = await fetch(`api/sync_key.php?user_id=${m.user_id}`);
+                        const kd = await kr.json();
+                        if (kd && kd.ok && kd.public_key) m.public_key = kd.public_key;
+                    } catch (e) {}
+                }
+            }));
         }
 
         const statusEl = document.getElementById('e2eStatusVal');
         const fpRow = document.getElementById('e2eFingerprintRow');
         const fpVal = document.getElementById('e2eFingerprintVal');
+        const modeTag = diag.mode === 'js-fallback' ? ' · JS-HTTP' : '';
 
         if (!isGroup) {
             if (compPub) {
                 if (statusEl) {
-                    statusEl.textContent = '🔐 E2EE (Активно)';
+                    statusEl.textContent = `🔐 E2EE (Активно${modeTag})`;
                     statusEl.className = 'info-row-val text-success';
                 }
                 if (fpVal) {
@@ -1413,7 +1506,7 @@ async function initE2EE() {
             const members = (window.CHAT_CONFIG && window.CHAT_CONFIG.members) || [];
             const withKeys = members.filter(m => m.public_key).length;
             if (statusEl) {
-                statusEl.textContent = `🔐 E2EE Группа (${withKeys}/${members.length} с ключами)`;
+                statusEl.textContent = `🔐 E2EE Группа (${withKeys}/${members.length}${modeTag})`;
                 statusEl.className = 'info-row-val text-success';
             }
             if (fpVal) {

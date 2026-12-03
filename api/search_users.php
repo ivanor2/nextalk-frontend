@@ -6,15 +6,23 @@ if (!Auth::check()) {
     Helpers::json([]);
 }
 
-$q = trim($_GET['q'] ?? '');
+$q = ltrim(trim($_GET['q'] ?? ''), '@');
 if (mb_strlen($q) < 1) {
     Helpers::json([]);
 }
 
-$response = ApiClient::callNode('GET', '/users/search?q=' . urlencode($q) . '&limit=10');
+$endpoint = '/users/search?q=' . urlencode($q) . '&limit=10';
+$response = ApiClient::callNode('GET', $endpoint);
+
+// Fallback напрямую на auth-сервер, если узел недоступен или вернул ошибку прокси
+if (!isset($response['ok']) || !$response['ok']) {
+    $response = ApiClient::callAuth('GET', $endpoint, null, true);
+}
 
 if (isset($response['ok']) && $response['ok']) {
-    Helpers::json($response['users'] ?? []);
+    $myId = (int)Auth::userId();
+    $users = array_values(array_filter($response['users'] ?? [], fn($u) => (int)($u['id'] ?? 0) !== $myId));
+    Helpers::json($users);
 } else {
     Helpers::json([]);
 }
