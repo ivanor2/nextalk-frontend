@@ -738,22 +738,24 @@
   }
 
   /** DH-ratchet: новый keypair на исходящий «ход», старые приваты ограничены MAX_PREV_RATCHETS. */
-  async function rotateOut(session) {
+  async function rotateOut(session, username) {
     const prev = session.out ? (session.out.prev || []) : [];
     if (session.out) prev.unshift({ pub: session.out.pub, priv_jwk: session.out.priv_jwk });
     while (prev.length > MAX_PREV_RATCHETS) {
       const evicted = prev.pop();
-      archiveLostRatchet(evicted);
+      archiveLostRatchet({ username: username, pub: evicted.pub, priv_jwk: evicted.priv_jwk });
     }
     const keys = await newKeyPair();
     session.out = { pub: keys.pub, priv_jwk: keys.privJwk, prev: prev, peers: {}, needs_rotate: false };
   }
 
   function archiveLostRatchet(entry) {
+    const username = String(entry.username || '');
+    if (!username) return;
     const lost = readJson(LOST_RATCHET_STORE, {});
-    const bucket = lost[entry.username] || [];
+    const bucket = lost[username] || [];
     bucket.push({ pub: entry.pub, priv_jwk: entry.priv_jwk });
-    lost[entry.username] = bucket;
+    lost[username] = bucket;
     writeJson(LOST_RATCHET_STORE, lost);
   }
 
@@ -852,7 +854,7 @@
     if (!available()) throw new Error('Web Crypto API недоступен в этом браузере');
     return withQueue(`${username}:${chatId}`, async () => {
       const sess = sessionFor(username, chatId, true);
-      if (!sess.out || sess.out.needs_rotate) await rotateOut(sess);
+      if (!sess.out || sess.out.needs_rotate) await rotateOut(sess, username);
 
       const entries = [];
       for (const recipient of recipients) {
@@ -1016,21 +1018,20 @@
     const fresh = await createIdentity(username);
     const ratchets = ratchetRecords();
     const bucket = ratchets[username] || {};
-    const lost = readJson(LOST_RATCHET_STORE, {});
-    const lostBucket = lost[username] || [];
     for (const chatId of Object.keys(bucket)) {
       const sess = bucket[chatId];
       if (sess && sess.out) {
         for (const prev of (sess.out.prev || [])) {
-          archiveLostRatchet({ username, pub: prev.pub, priv_jwk: prev.priv_jwk });
+          archiveLostRatchet({ username: username, pub: prev.pub, priv_jwk: prev.priv_jwk });
         }
-        archiveLostRatchet({ username, pub: sess.out.pub, priv_jwk: sess.out.priv_jwk });
+        archiveLostRatchet({ username: username, pub: sess.out.pub, priv_jwk: sess.out.priv_jwk });
       }
     }
-    lost[username] = lostBucket;
-    writeJson(LOST_RATCHET_STORE, lost);
+    const records = identityRecords();
+    if (records[username]) archiveLostRatchet({ username: username, pub: records[username].pub, priv_jwk: records[username].priv_jwk });
     delete ratchets[username];
     writeJson(RATCHET_STORE, ratchets);
+    delete identityRecords()[username];
     const sentCache = readJson(SENT_CACHE_STORE, {});
     delete sentCache[username];
     writeJson(SENT_CACHE_STORE, sentCache);
@@ -1047,20 +1048,16 @@
     writeJson(IDENTITY_STORE, records);
     const ratchets = ratchetRecords();
     const bucket = ratchets[username] || {};
-    const lost = readJson(LOST_RATCHET_STORE, {});
-    const lostBucket = lost[username] || [];
     for (const chatId of Object.keys(bucket)) {
       const sess = bucket[chatId];
       if (sess && sess.out) {
         for (const prev of (sess.out.prev || [])) {
-          archiveLostRatchet({ username, pub: prev.pub, priv_jwk: prev.priv_jwk });
+          archiveLostRatchet({ username: username, pub: prev.pub, priv_jwk: prev.priv_jwk });
         }
-        archiveLostRatchet({ username, pub: sess.out.pub, priv_jwk: sess.out.priv_jwk });
+        archiveLostRatchet({ username: username, pub: sess.out.pub, priv_jwk: sess.out.priv_jwk });
       }
     }
-    if (rec) archiveLostRatchet({ username, pub: rec.pub, priv_jwk: rec.priv_jwk });
-    lost[username] = lostBucket;
-    writeJson(LOST_RATCHET_STORE, lost);
+    if (rec) archiveLostRatchet({ username: username, pub: rec.pub, priv_jwk: rec.priv_jwk });
     delete ratchets[username];
     writeJson(RATCHET_STORE, ratchets);
     const sentCache = readJson(SENT_CACHE_STORE, {});
