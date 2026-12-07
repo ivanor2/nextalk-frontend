@@ -309,6 +309,33 @@ test('JS-fallback (HTTP на мобильных без crypto.subtle) полно
   assert.equal(decOnPc, 'С телефона на ПК!');
 });
 
+test('перенос ключей (prepareKeyBox -> acceptKeyBox) переносит и свои исходящие сообщения', async () => {
+  const oldDevice = makeDevice('old-pc');
+  const peer = makeDevice('bob');
+  const newDevice = makeDevice('new-phone');
+
+  await oldDevice.run(() => E2EE.ensureIdentity('alice'));
+  const bobId = await peer.run(() => E2EE.ensureIdentity('bob'));
+
+  // Алиса отправляет своё сообщение Бобу и кэширует его локально
+  const out = await oldDevice.run(() => E2EE.encrypt(55, 'private', [{ id: BOB, pub: bobId.pub }], 'Моё секретное исходящее!', 'alice'));
+  await oldDevice.run(() => {
+    E2EE.rememberSent(55, 701, 'Моё секретное исходящее!', 'alice');
+    E2EE.rememberDecrypted('alice', out.ciphertext, 'Моё секретное исходящее!', ALICE);
+  });
+
+  // Перенос ключей на новое устройство через бокс
+  const req = await newDevice.run(() => E2EE.beginKeyTransfer('alice'));
+  const box = await oldDevice.run(() => E2EE.prepareKeyBox('alice', req.ephemeral_public_key));
+  await newDevice.run(() => E2EE.acceptKeyBox(box, 'alice'));
+
+  // Новое устройство должно видеть своё исходящее сообщение
+  const restoredById = await newDevice.run(() => E2EE.cachedSent(55, 701, 'alice'));
+  const restoredByCipher = await newDevice.run(() => E2EE.cachedDecrypted('alice', out.ciphertext, ALICE));
+  assert.equal(restoredById, 'Моё секретное исходящее!');
+  assert.equal(restoredByCipher, 'Моё секретное исходящее!');
+});
+
 test('повторный заход в аккаунт на том же устройстве не теряет рэтчет-ключи и расшифровка работает', async () => {
   const alice = makeDevice('alice');
   const bob = makeDevice('bob');

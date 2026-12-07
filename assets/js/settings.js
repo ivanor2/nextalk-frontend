@@ -259,6 +259,87 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // ── Передача ключей между устройствами ──────────────────────────────────
     const requestsBox = document.getElementById('keyTransferRequests');
+    const requestKeysBtn = document.getElementById('requestKeysBtn');
+    const requestKeysStatus = document.getElementById('requestKeysStatus');
+    let keyPollTimer = null;
+
+    function stopKeyPolling() {
+        if (keyPollTimer) { clearInterval(keyPollTimer); keyPollTimer = null; }
+    }
+
+    function startKeyPolling() {
+        stopKeyPolling();
+        keyPollTimer = setInterval(async () => {
+            try {
+                const token = sessionStorage.getItem('nt_xfer_token_' + username);
+                if (!token) { stopKeyPolling(); return; }
+                const r = await fetch('api/key_transfer.php?action=get&token=' + encodeURIComponent(token));
+                const d = await r.json();
+                if (d && d.ok && d.ready && d.box) {
+                    stopKeyPolling();
+                    const res = await E2EE.acceptKeyBox(d.box, username);
+                    fetch('api/key_transfer.php?action=delete&token=' + encodeURIComponent(token), { method: 'POST' }).catch(() => {});
+                    sessionStorage.removeItem('nt_xfer_token_' + username);
+                    if (res && res.public_key) {
+                        await fetch('api/sync_key.php', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ public_key: res.public_key, force: true })
+                        }).catch(() => {});
+                        sessionStorage.setItem('nt_pub_synced_' + username, res.public_key);
+                    }
+                    if (requestKeysStatus) requestKeysStatus.innerHTML = '<span class="text-success">✅ Ключи получены и установлены!</span>';
+                    showToast('✅ Ключи получены с другого устройства', 'success');
+                    refreshKeysStatus();
+                    refreshDeviceAccounts();
+                } else if (d && !d.ok) {
+                    stopKeyPolling();
+                    sessionStorage.removeItem('nt_xfer_token_' + username);
+                    if (requestKeysStatus) requestKeysStatus.innerHTML = '<span class="text-danger">⚠️ ' + (d.error || 'Передача не удалась') + '</span>';
+                }
+            } catch (e) { /* ждём дальше */ }
+        }, 3000);
+    }
+
+    if (requestKeysBtn && username) {
+        if (sessionStorage.getItem('nt_xfer_token_' + username)) {
+            if (requestKeysStatus) requestKeysStatus.innerHTML = '⏳ Ожидание подтверждения на другом устройстве…';
+            startKeyPolling();
+        }
+        requestKeysBtn.addEventListener('click', async () => {
+            if (!window.E2EE || !E2EE.available()) {
+                if (requestKeysStatus) requestKeysStatus.innerHTML = '<span class="text-danger">Web Crypto API недоступен</span>';
+                return;
+            }
+            requestKeysBtn.disabled = true;
+            if (requestKeysStatus) requestKeysStatus.innerHTML = 'Создаём одноразовый ключ запроса…';
+            try {
+                const material = await E2EE.beginKeyTransfer(username);
+                const r = await fetch('api/key_transfer.php?action=create', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ephemeral_public_key: material.ephemeral_public_key })
+                });
+                const d = await r.json();
+                if (d && d.ok && d.token) {
+                    sessionStorage.setItem('nt_xfer_token_' + username, d.token);
+                    if (requestKeysStatus) {
+                        requestKeysStatus.innerHTML = '⏳ Запрос создан! На другом устройстве откройте Настройки → «Передача ключей» и нажмите «🔑 Передать ключи».';
+                    }
+                    showToast('📡 Запрос ключей отправлен', 'info');
+                    startKeyPolling();
+                    refreshTransferRequests();
+                } else {
+                    throw new Error((d && d.error) || 'Не удалось создать запрос');
+                }
+            } catch (e) {
+                if (requestKeysStatus) requestKeysStatus.innerHTML = '<span class="text-danger">❌ ' + e.message + '</span>';
+                showToast('❌ ' + e.message, 'error');
+            } finally {
+                requestKeysBtn.disabled = false;
+            }
+        });
+    }
 
     async function refreshTransferRequests() {
         if (!requestsBox) return;
@@ -267,7 +348,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const d = await r.json();
             const reqs = (d && d.ok && Array.isArray(d.requests)) ? d.requests.filter(x => !x.has_box) : [];
             if (!reqs.length) {
-                requestsBox.innerHTML = '<span class="text-muted-sm">Запросов нет. Создайте запрос на новом устройстве (экран входа → «Запросить ключи»).</span>';
+                requestsBox.innerHTML = '<span class="text-muted-sm">Запросов нет. Создайте запрос на новом устройстве (Настройки → «Запросить ключи с другого устройства»).</span>';
                 return;
             }
             requestsBox.innerHTML = '';
@@ -357,7 +438,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     a.click();
                     URL.revokeObjectURL(url);
                     E2EE.saveKeyBoxLocal(username, box);
-                    showToast('📦 Бокс ключей скачан. Откройте его на новом устройстве: Вход → «Импорт из файла»', 'success');
+                    showToast('📦 Бокс ключей скачан. Откройте его на новом устройстве: Настройки → «Импорт из файла бокса»', 'success');
                 }
             } catch (e) {
                 showToast('❌ Ошибка: ' + e.message, 'error');
