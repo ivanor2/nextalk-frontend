@@ -184,7 +184,7 @@ document.addEventListener('keydown', e => {
     });
 })();
 
-// ── Global E2EE Key Synchronization ─────────────────────────
+// ── Global E2EE Key Synchronization (мультиаккаунтность: ключи каждого аккаунта разделены) ──
 (function initGlobalE2EESync() {
     document.addEventListener('DOMContentLoaded', async () => {
         if (!window.E2EE || !E2EE.available()) return;
@@ -193,7 +193,23 @@ document.addEventListener('keydown', e => {
         if (!username) return;
 
         try {
+            // Ожидающая передача ключей с авторизованного устройства:
+            // не создаём новые ключи и не публикуем их, пока ждём бокс.
+            const pendingToken = sessionStorage.getItem('nt_xfer_token_' + username);
+            if (pendingToken) {
+                const materialOk = E2EE.loadTransferMaterial && E2EE.loadTransferMaterial(username);
+                if (!materialOk) {
+                    // материал ephemeral-запроса потерян — чистим метку
+                    sessionStorage.removeItem('nt_xfer_token_' + username);
+                } else {
+                    return;
+                }
+            }
+
             const id = await E2EE.ensureIdentity(username);
+            if (typeof E2EE.registerAccount === 'function') {
+                E2EE.registerAccount(username, id && id.pub);
+            }
             if (id && id.pub) {
                 const cacheKey = 'nt_pub_synced_' + username;
                 if (sessionStorage.getItem(cacheKey) !== id.pub) {
@@ -213,6 +229,13 @@ document.addEventListener('keydown', e => {
             }
         } catch (e) {
             console.warn('E2EE global key sync error:', e);
+        }
+    });
+
+    // Синхронизация списка аккаунтов/ключей между вкладками одного браузера
+    window.addEventListener('storage', (ev) => {
+        if (ev.key && ev.key.startsWith('nt-e2e-')) {
+            if (window.NT_EVENTS) { try { window.NT_EVENTS.emit('keys-changed'); } catch (e) {} }
         }
     });
 })();

@@ -153,6 +153,38 @@ require __DIR__ . '/templates/partials/head.php';
                 <div id="keysStatus" class="keys-status"></div>
             </div>
 
+            <!-- Multi-account on this device -->
+            <div class="settings-card">
+                <h3 class="card-title">👥 Аккаунты на этом устройстве</h3>
+                <p class="card-desc">
+                    На одном устройстве можно хранить ключи нескольких аккаунтов — они полностью разделены.
+                    Войдите в другой аккаунт (через выход или отдельный профиль браузера), его ключи появятся здесь.
+                </p>
+                <div id="deviceAccountsList" class="flex-col-gap-12"></div>
+            </div>
+
+            <!-- Key transfer between devices -->
+            <div class="settings-card">
+                <h3 class="card-title">🔑 Передача ключей на новое устройство</h3>
+                <p class="card-desc">
+                    Способ 1 (рекомендуется): на <strong>новом</strong> устройстве после входа откройте Настройки и нажмите «📡 Запросить ключи с другого устройства».
+                    Затем на <strong>старом</strong> (авторизованном) устройстве в этом же разделе нажмите «🔑 Передать ключи».
+                    Ключи передаются в зашифрованном виде и действуют 15 минут.<br>
+                    Способ 2: скачайте бокс ключей на старом устройстве и откройте его на новом через «Импорт из файла бокса».
+                </p>
+                <div class="flex-wrap-gap">
+                    <button class="btn btn-primary btn-pad-md" id="requestKeysBtn">📡 Запросить ключи с другого устройства</button>
+                    <button class="btn btn-ghost btn-pad-md" id="downloadKeyBoxBtn">📦 Скачать бокс ключей</button>
+                    <button class="btn btn-ghost btn-pad-md" id="importKeyBoxFileBtn">📂 Импорт из файла бокса</button>
+                    <input type="file" id="importKeyBoxFile" accept=".json" class="d-none">
+                </div>
+                <div id="requestKeysStatus" class="keys-status mt-8"></div>
+                <div class="mt-12">
+                    <div class="toggle-label">Ожидающие запросы с новых устройств</div>
+                    <div id="keyTransferRequests" class="flex-col-gap-8 mt-4"><span class="text-muted-sm">Обновление…</span></div>
+                </div>
+            </div>
+
             <!-- Data -->
             <div class="settings-card">
                 <h3 class="card-title">💾 Данные</h3>
