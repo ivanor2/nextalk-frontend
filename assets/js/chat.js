@@ -277,9 +277,10 @@ function renderMessage(msg) {
                 }
                 saveClientMessageBackup(chatId, { ...msg, plaintext: plain }, true);
             } catch (err) {
+                console.warn('E2EE decrypt error:', err);
                 const bubble = div.querySelector('.msg-bubble');
                 if (bubble) {
-                    bubble.innerHTML = '<div class="e2e-encrypted-placeholder"><span class="e2e-lock-icon">🔐</span> <em>Зашифрованное сообщение</em><div class="e2e-sub">Ключ недоступен на этом устройстве</div></div>';
+                    bubble.innerHTML = `<div class="e2e-encrypted-placeholder" title="${escHtml(err && err.message ? err.message : '')}"><span class="e2e-lock-icon">🔐</span> <em>Зашифрованное сообщение</em><div class="e2e-sub">Ключ недоступен на этом устройстве</div></div>`;
                 }
             }
         })();
@@ -1368,7 +1369,7 @@ async function decryptAllRenderedMessages() {
             try {
                 plain = await E2EE.decrypt(chatId, senderId, { ciphertext: raw }, curUsername, curUserId);
             } catch (err) {
-                // Key not on this device
+                console.warn('E2EE decrypt error:', err);
             }
         }
         const bubble = el.querySelector('.msg-bubble');
