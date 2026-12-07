@@ -466,11 +466,16 @@
   const TXT = new TextEncoder();
   const DEC = new TextDecoder();
 
+  // Хранилища ключей привязаны к аккаунту (username), поэтому на одном устройстве
+  // можно работать с несколькими аккаунтами — у каждого свои identity/ratchet-ключи.
   const IDENTITY_STORE = 'nt-e2e-identity-v1';
   const RATCHET_STORE = 'nt-e2e-ratchet-v1';
   const SENT_CACHE_STORE = 'nt-e2e-sent-cache-v1';
   const DECRYPTED_CACHE_STORE = 'nt-e2e-decrypted-cache-v1';
   const LOST_RATCHET_STORE = 'nt-e2e-lost-ratchets-v1';
+  const KEYBOX_PREFIX = 'nt-keybox:';            // зашифрованный бокс ключей аккаунта для переноса между устройствами
+  const TRANSFER_PREFIX = 'nt-xfer:';            // временные материалы одноразовой передачи ключей
+  const TRANSFER_TTL_MS = 15 * 60 * 1000;        // 15 минут на жизнь запроса передачи
   const MAX_PREV_RATCHETS = 6;
   const MAX_SKIPPED_KEYS = 40;
   const MAX_SENT_CACHE = 200;
@@ -1236,6 +1241,187 @@
     }
   }
 
+  // ── Мультиаккаунтность на устройстве ─────────────────────────────────────
+  // Все identity/ratchet-записи уже разделены по username. Здесь ведётся список
+  // аккаунтов, чьи ключи хранятся на этом устройстве (для отображения/переключения).
+
+  const ACCOUNTS_STORE = 'nt-e2e-accounts-v1';
+
+  function listAccounts() {
+    const ids = identityRecords();
+    const stored = readJson(ACCOUNTS_STORE, []);
+    const map = {};
+    for (const a of Array.isArray(stored) ? stored : []) {
+      if (a && a.username) map[a.username] = a;
+    }
+    for (const uname of Object.keys(ids)) {
+      if (!ids[uname] || !ids[uname].pub) continue;
+      if (!map[uname]) map[uname] = { username: uname };
+      map[uname].public_key = ids[uname].pub;
+      map[uname].created_at = map[uname].created_at || ids[uname].created_at || null;
+    }
+    return Object.values(map).sort((x, y) => String(x.username).localeCompare(String(y.username)));
+  }
+
+  function forgetAccountKeys(username) {
+    wipeIdentity(username);
+    const stored = readJson(ACCOUNTS_STORE, []).filter(a => a && a.username !== username);
+    writeJson(ACCOUNTS_STORE, stored);
+    try { storage().removeItem(KEYBOX_PREFIX + username); } catch (e) {}
+  }
+
+  // ── Передача ключей на новое устройство (по кнопке с авторизованного) ─────
+  // Схема: новое устройство генерирует одноразовую ECDH-пару и публикует ephemeral
+  // публичный ключ через auth-сервер (blob). Авторизованное устройство по кнопке
+  // шифрует identity + ratchet-состояния AES-GCM на общем секрете и загружает бокс.
+  // Приватные ключи в открытом виде не покидают устройство — только зашифрованный
+  // бокс, который может расшифровать исключительно новое устройство (его ephemeral
+  // приват никогда не передается). Бокс действует 15 минут и удаляется после получения.
+
+  function xferKey(username) { return TRANSFER_PREFIX + username; }
+
+  async function deriveTransferSecret(privJwk, peerPubB64) {
+    const priv = await privateKeyFromJwk(privJwk);
+    return await deriveSecret(priv, peerPubB64);
+  }
+
+  /** Новое устройство: создать запрос на получение ключей (одноразовая ECDH-пара). */
+  async function beginKeyTransfer(username) {
+    const keys = await newKeyPair();
+    const material = {
+      eph_priv_jwk: keys.privJwk,
+      eph_pub: keys.pub,
+      created_at: Date.now()
+    };
+    writeJson(xferKey(username), material);
+    return { ephemeral_public_key: keys.pub };
+  }
+
+  function loadTransferMaterial(username) {
+    const m = readJson(xferKey(username), null);
+    if (!m || !m.eph_priv_jwk || !m.eph_pub) return null;
+    if (Date.now() - Number(m.created_at || 0) > TRANSFER_TTL_MS) {
+      try { storage().removeItem(xferKey(username)); } catch (e) {}
+      return null;
+    }
+    return m;
+  }
+
+  function clearTransferMaterial(username) {
+    try { storage().removeItem(xferKey(username)); } catch (e) {}
+  }
+
+  /**
+   * Авторизованное устройство: собрать и зашифровать бокс ключей для нового устройства.
+   * Общий секрет ECDH: наша ЭФЕМЕРНАЯ пара (не identity) × ephemeral-публич ключ получателя.
+   */
+  async function prepareKeyBox(username, peerEphemeralPubB64) {
+    const rec = identityRecords()[username];
+    if (!rec || !rec.pub || !rec.priv_jwk) throw new Error('Ключи этого пользователя не найдены на устройстве');
+
+    const raw = unb64(peerEphemeralPubB64);
+    if (raw.length !== 65 || raw[0] !== 0x04) throw new Error('Некорректный одноразовый ключ нового устройства');
+
+    const rBucket = ratchetRecords()[username] || {};
+    const lBucket = readJson(LOST_RATCHET_STORE, {})[username] || [];
+
+    const payload = {
+      schema: 'nextalk-keybox-v1',
+      username: username,
+      public_key: rec.pub,
+      private_key: rec.priv_jwk,
+      created_at: rec.created_at || null,
+      ratchets: rBucket,
+      lost_ratchets: lBucket,
+      prepared_at: new Date().toISOString()
+    };
+
+    const senderEph = await newKeyPair();
+    const secret = await deriveTransferSecret(senderEph.privJwk, peerEphemeralPubB64);
+    const aesKey = await hkdf(secret, 'nt:keybox-v1', 32);
+    const iv = randomBytes(12);
+    const cipher = await aesEncrypt(aesKey, iv, TXT.encode(JSON.stringify(payload)));
+
+    return {
+      schema: 'nextalk-keybox-v1',
+      eph_pub: senderEph.pub,
+      nonce: b64(iv),
+      ciphertext: b64(cipher)
+    };
+  }
+
+  /**
+   * Новое устройство: расшифровать полученный бокс своей ephemeral-парой и
+   * установить ключи аккаунта локально. Возвращает публичный ключ аккаунта.
+   */
+  async function acceptKeyBox(box, usernameHint = '') {
+    if (!box || box.schema !== 'nextalk-keybox-v1') throw new Error('Бокс ключей не распознан');
+    const username = String(usernameHint || box.username || '');
+    const material = loadTransferMaterial(username);
+    if (!material) throw new Error('Запрос на передачу ключей истёк или отсутствует — начните заново');
+
+    let plain;
+    try {
+      const secret = await deriveTransferSecret(material.eph_priv_jwk, box.eph_pub);
+      const aesKey = await hkdf(secret, 'nt:keybox-v1', 32);
+      plain = DEC.decode(await aesDecrypt(aesKey, unb64(box.nonce), unb64(box.ciphertext)));
+    } catch (e) {
+      throw new Error('Не удалось расшифровать бокс ключей (запрос устарел или данные повреждены)');
+    }
+
+    let payload;
+    try { payload = JSON.parse(plain); } catch (e) { throw new Error('Бокс ключей повреждён'); }
+    if (!payload || payload.schema !== 'nextalk-keybox-v1' || !payload.public_key || !payload.private_key) {
+      throw new Error('Бокс ключей повреждён');
+    }
+    const uname = String(payload.username || username);
+    if (!uname) throw new Error('В боксе не указан пользователь');
+    if (!publicKeyMatchesPrivate(payload.public_key, payload.private_key)) {
+      throw new Error('Приватный ключ из бокса не соответствует публичному');
+    }
+
+    // Установка identity
+    const records = identityRecords();
+    records[uname] = {
+      pub: payload.public_key,
+      priv_jwk: payload.private_key,
+      created_at: payload.created_at || new Date().toISOString()
+    };
+    writeJson(IDENTITY_STORE, records);
+
+    // Восстановление ratchet-сессий
+    if (payload.ratchets && typeof payload.ratchets === 'object') {
+      const all = ratchetRecords();
+      all[uname] = payload.ratchets;
+      writeJson(RATCHET_STORE, all);
+    }
+    // Архив утраченных ratchet-ключей
+    if (Array.isArray(payload.lost_ratchets) && payload.lost_ratchets.length) {
+      const lost = readJson(LOST_RATCHET_STORE, {});
+      lost[uname] = payload.lost_ratchets;
+      writeJson(LOST_RATCHET_STORE, lost);
+    }
+
+    clearTransferMaterial(uname);
+    registerAccount(uname, payload.public_key);
+    return { username: uname, public_key: payload.public_key, fingerprint: await fingerprint(payload.public_key) };
+  }
+
+  /** Локальный кэш keybox (для повторного скачивания/проверки тем же устройством). */
+  function saveKeyBoxLocal(username, box) {
+    try { writeJson(KEYBOX_PREFIX + username, box); } catch (e) {}
+  }
+
+  function loadKeyBoxLocal(username) {
+    return readJson(KEYBOX_PREFIX + username, null);
+  }
+
+  function registerAccount(username, publicKey) {
+    const stored = readJson(ACCOUNTS_STORE, []).filter(a => a && a.username !== username);
+    stored.push({ username: username, public_key: publicKey || null, added_at: new Date().toISOString() });
+    writeJson(ACCOUNTS_STORE, stored);
+  }
+
   const api = {
     available: available,
     isFallbackMode: isFallbackMode,
@@ -1258,6 +1444,16 @@
     rememberDecrypted: rememberDecrypted,
     cachedDecrypted: cachedDecrypted,
     recoverLostRatchet: recoverLostRatchet,
+    listAccounts: listAccounts,
+    forgetAccountKeys: forgetAccountKeys,
+    registerAccount: registerAccount,
+    beginKeyTransfer: beginKeyTransfer,
+    loadTransferMaterial: loadTransferMaterial,
+    clearTransferMaterial: clearTransferMaterial,
+    prepareKeyBox: prepareKeyBox,
+    acceptKeyBox: acceptKeyBox,
+    saveKeyBoxLocal: saveKeyBoxLocal,
+    loadKeyBoxLocal: loadKeyBoxLocal,
     _createJsSubtleFallback: createJsSubtleFallback
   };
 

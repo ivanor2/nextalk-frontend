@@ -221,6 +221,184 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    // ── Мультиаккаунтность: список аккаунтов с ключами на этом устройстве ────
+    function refreshDeviceAccounts() {
+        const list = document.getElementById('deviceAccountsList');
+        if (!list || !window.E2EE || !E2EE.listAccounts) return;
+        const accounts = E2EE.listAccounts();
+        if (!accounts.length) {
+            list.innerHTML = '<span class="text-muted-sm">На этом устройстве пока нет сохранённых ключей.</span>';
+            return;
+        }
+        list.innerHTML = '';
+        for (const a of accounts) {
+            const isCurrent = a.username === username;
+            const row = document.createElement('div');
+            row.className = 'settings-toggle-item';
+            row.innerHTML = `
+                <div>
+                    <div class="toggle-label">${isCurrent ? '🟢' : '⚪'} ${a.username}${isCurrent ? ' <span class="badge-status badge-active">Текущий</span>' : ''}</div>
+                    <div class="toggle-desc">Ключи хранятся на этом устройстве${a.public_key ? ' • вход в этом браузере не затронет другие аккаунты' : ''}</div>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm-danger" data-forget="${a.username}">Забыть ключи</button>
+            `;
+            list.appendChild(row);
+        }
+        list.querySelectorAll('[data-forget]').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const target = btn.getAttribute('data-forget');
+                if (target === username) { showToast('❌ Нельзя удалить ключи текущего аккаунта из этого сеанса', 'error'); return; }
+                if (!confirm(`Удалить ключи аккаунта «${target}» с этого устройства? Сообщения, расшифрованные только ими, будут потеряны.`)) return;
+                E2EE.forgetAccountKeys(target);
+                showToast('✅ Ключи удалены', 'success');
+                refreshDeviceAccounts();
+            });
+        });
+    }
+    refreshDeviceAccounts();
+
+    // ── Передача ключей между устройствами ──────────────────────────────────
+    const requestsBox = document.getElementById('keyTransferRequests');
+
+    async function refreshTransferRequests() {
+        if (!requestsBox) return;
+        try {
+            const r = await fetch('api/key_transfer.php?action=list');
+            const d = await r.json();
+            const reqs = (d && d.ok && Array.isArray(d.requests)) ? d.requests.filter(x => !x.has_box) : [];
+            if (!reqs.length) {
+                requestsBox.innerHTML = '<span class="text-muted-sm">Запросов нет. Создайте запрос на новом устройстве (экран входа → «Запросить ключи»).</span>';
+                return;
+            }
+            requestsBox.innerHTML = '';
+            for (const q of reqs) {
+                const exp = q.expires_at ? new Date(q.expires_at) : null;
+                const minsLeft = exp ? Math.max(0, Math.round((exp - Date.now()) / 60000)) : 15;
+                const row = document.createElement('div');
+                row.className = 'settings-toggle-item';
+                row.innerHTML = `
+                    <div>
+                        <div class="toggle-label">📱 Новый запрос на получение ключей</div>
+                        <div class="toggle-desc">Действует ещё ~${minsLeft} мин • токен ${String(q.token).substring(0, 8)}…</div>
+                    </div>
+                    <button type="button" class="btn btn-primary btn-sm-action" data-send="${q.token}" data-eph="${q.ephemeral_public_key}">🔑 Передать ключи</button>
+                `;
+                requestsBox.appendChild(row);
+            }
+            requestsBox.querySelectorAll('[data-send]').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    const token = btn.getAttribute('data-send');
+                    const eph = btn.getAttribute('data-eph');
+                    if (!confirm('Передать identity-ключи и сессии шифрования этого аккаунта на новое устройство?')) return;
+                    btn.disabled = true;
+                    btn.textContent = 'Шифрование…';
+                    try {
+                        const box = await E2EE.prepareKeyBox(username, eph);
+                        const up = await fetch('api/key_transfer.php?action=upload&token=' + encodeURIComponent(token), {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ box })
+                        });
+                        const ud = await up.json();
+                        if (ud && ud.ok) {
+                            showToast('✅ Ключи переданы на новое устройство', 'success');
+                            refreshTransferRequests();
+                        } else {
+                            throw new Error((ud && ud.error) || 'Сервер отклонил загрузку бокса');
+                        }
+                    } catch (e) {
+                        showToast('❌ Ошибка передачи: ' + e.message, 'error');
+                        btn.disabled = false;
+                        btn.textContent = '🔑 Передать ключи';
+                    }
+                });
+            });
+        } catch (e) {
+            requestsBox.innerHTML = '<span class="text-muted-sm">Не удалось получить список запросов.</span>';
+        }
+    }
+
+    if (requestsBox) {
+        refreshTransferRequests();
+        setInterval(refreshTransferRequests, 5000);
+    }
+
+    // Скачивание бокса ключей (перенос файлом/носителем)
+    const downloadBoxBtn = document.getElementById('downloadKeyBoxBtn');
+    if (downloadBoxBtn) {
+        downloadBoxBtn.addEventListener('click', async () => {
+            if (!window.E2EE || !username) return;
+            try {
+                const pass = prompt('Пароль для защиты бокса (обязателен — в боксе приватные ключи). Пусто = без пароля:', '');
+                if (pass === null) return;
+                let box = E2EE.loadKeyBoxLocal && E2EE.loadKeyBoxLocal(username);
+                if (!box) {
+                    // Генерируем локальную ephemeral-пару: бокс сможет открыть только это же
+                    // устройство по файлу (материал сохраняется в localStorage).
+                    const material = await E2EE.beginKeyTransfer(username);
+                    box = await E2EE.prepareKeyBox(username, material.ephemeral_public_key);
+                }
+                if (pass) {
+                    const wrapped = await E2EE.exportIdentity(username, pass);
+                    const blob = new Blob([JSON.stringify(wrapped, null, 2)], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `nextalk-keys-${username}-${Date.now()}.json`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    showToast('✅ Резервная копия ключей скачана (зашифрована паролем)', 'success');
+                } else {
+                    const blob = new Blob([JSON.stringify(box, null, 2)], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `nextalk-keybox-${username}-${Date.now()}.json`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                    E2EE.saveKeyBoxLocal(username, box);
+                    showToast('📦 Бокс ключей скачан. Откройте его на новом устройстве: Вход → «Импорт из файла»', 'success');
+                }
+            } catch (e) {
+                showToast('❌ Ошибка: ' + e.message, 'error');
+            }
+        });
+    }
+
+    // Импорт бокса на этом же устройстве (например, другой браузер профиля)
+    const importBoxBtn = document.getElementById('importKeyBoxFileBtn');
+    const importBoxFile = document.getElementById('importKeyBoxFile');
+    if (importBoxBtn && importBoxFile) {
+        importBoxBtn.addEventListener('click', () => importBoxFile.click());
+        importBoxFile.addEventListener('change', async e => {
+            const file = e.target.files[0];
+            if (!file) return;
+            try {
+                const json = JSON.parse(await file.text());
+                if (json.schema === 'nextalk-e2e-keys-v1') {
+                    const pass = json.encrypted ? prompt('Файл защищён паролем. Введите пароль:') : '';
+                    if (json.encrypted && pass === null) { importBoxFile.value = ''; return; }
+                    const res = await E2EE.importIdentity(json, pass || '');
+                    await fetch('api/sync_key.php', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ public_key: res.public_key, force: true })
+                    }).catch(() => {});
+                    showToast('✅ Ключи восстановлены из резервной копии', 'success');
+                } else {
+                    const res = await E2EE.acceptKeyBox(json, username);
+                    showToast(`✅ Ключи импортированы (отпечаток ${res.fingerprint})`, 'success');
+                }
+                refreshKeysStatus();
+                refreshDeviceAccounts();
+            } catch (err) {
+                showToast('❌ Ошибка импорта бокса: ' + err.message, 'error');
+            } finally {
+                importBoxFile.value = '';
+            }
+        });
+    }
+
     // Clear cache
     const clearBtn = document.getElementById('clearCacheBtn');
     if (clearBtn) {

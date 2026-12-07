@@ -139,6 +139,24 @@ require __DIR__ . '/templates/partials/head.php';
     <div class="auth-switch">
         Нет аккаунта? <a href="register.php">Зарегистрироваться</a>
     </div>
+
+    <!-- Получение ключей на новом устройстве (мультиаккаунтность / смена устройства) -->
+    <div id="keyReceivePanel" class="key-receive-panel mt-12" style="display:none;">
+        <div class="card-title fs-13 mb-4">🔑 Ключи этого аккаунта ещё не хранятся на данном устройстве</div>
+        <p class="fs-12 text-muted mb-8" style="line-height:1.5;">
+            Войдите как обычно — и попросите на стартом (авторизованном) устройстве нажать
+            «Передать ключи» в разделе Настройки → Передача ключей. Либо запросите передачу сейчас:
+        </p>
+        <button type="button" class="btn btn-ghost btn-pad-sm w-100" id="requestKeysBtn" style="padding:8px 12px;font-size:13px;">
+            📡 Запросить ключи на этом устройстве
+        </button>
+        <div id="requestKeysStatus" class="fs-12 mt-8" style="line-height:1.5;"></div>
+        <div class="fs-12 text-muted mt-8" style="line-height:1.5;">
+            Альтернатива: импортируйте файл резервной копии или скачанный бокс ключей.
+            <button type="button" class="link-like-btn fs-12" id="importBackupLink">Импорт из файла</button>
+        </div>
+        <input type="file" id="loginImportFile" accept=".json" style="display:none;">
+    </div>
 </div>
 
 <!-- Forgot password modal -->
