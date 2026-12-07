@@ -670,7 +670,7 @@ async function sendTextMessage(customText = null) {
             } else {
                 let compPub = window.CHAT_CONFIG ? window.CHAT_CONFIG.companionPublicKey : null;
                 const compId = window.CHAT_CONFIG ? window.CHAT_CONFIG.companionId : null;
-                if (!compPub && compId) {
+                if (compId && !(window.CHAT_CONFIG && window.CHAT_CONFIG.offline)) {
                     try {
                         const r = await fetch(`api/sync_key.php?user_id=${compId}`);
                         const d = await r.json();
@@ -1384,7 +1384,7 @@ async function decryptAllRenderedMessages() {
                     plaintext: plain
                 }, true);
             } else {
-                bubble.innerHTML = '<div class="e2e-encrypted-placeholder"><span class="e2e-lock-icon">🔐</span> <em>Зашифрованное сообщение</em><div class="e2e-sub">Ключ недоступен на этом устройстве</div></div>';
+                bubble.innerHTML = '<div class="e2e-encrypted-placeholder"><span class="e2e-lock-icon">🔐</span> <em>Зашифрованное сообщение</em><div class="e2e-sub">Ключ рэтчета утерян на этом устройстве (расшифровка невозможна)</div></div>';
             }
         }
     }

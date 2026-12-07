@@ -308,3 +308,35 @@ test('JS-fallback (HTTP на мобильных без crypto.subtle) полно
   const decOnPc = await pc.run(() => E2EE.decrypt(77, BOB, msgFromPhone, 'alice', ALICE));
   assert.equal(decOnPc, 'С телефона на ПК!');
 });
+
+test('повторный заход в аккаунт на том же устройстве не теряет рэтчет-ключи и расшифровка работает', async () => {
+  const alice = makeDevice('alice');
+  const bob = makeDevice('bob');
+  const aliceId = await alice.run(() => E2EE.ensureIdentity('alice'));
+  const bobId = await bob.run(() => E2EE.ensureIdentity('bob'));
+  const CHAT = 201;
+
+  // Long conversation: 12 rounds each direction — triggers multiple ratchet rotations
+  for (let i = 0; i < 12; i++) {
+    const msg = await alice.run(() => E2EE.encrypt(CHAT, 'private', [{ id: BOB, pub: bobId.pub }], `сообщение ${i}`, 'alice'));
+    await bob.run(() => E2EE.decrypt(CHAT, ALICE, msg, 'bob', BOB));
+    const reply = await bob.run(() => E2EE.encrypt(CHAT, 'private', [{ id: ALICE, pub: aliceId.pub }], `ответ ${i}`, 'bob'));
+    await alice.run(() => E2EE.decrypt(CHAT, BOB, reply, 'alice', ALICE));
+  }
+
+  // Final message from Alice — for decryption assertion after re-login
+  const aliceReply = await alice.run(() => E2EE.encrypt(CHAT, 'private', [{ id: BOB, pub: bobId.pub }], 'Ответ Алисы после повторного захода', 'alice'));
+  await bob.run(() => E2EE.decrypt(CHAT, ALICE, aliceReply, 'bob', BOB));
+
+  // Повторный заход в аккаунт на том же устройстве: рэтчет-состояния и архив «потерянных» ключей должны сохраняться под `username`
+  const summary = await alice.run(() => E2EE.sessionSummary('alice', CHAT));
+  assert.ok(summary.outgoing_ratchet !== null, 'рэтчет-состояние сохранено');
+  assert.ok(summary.kept_previous_ratchets >= 1, 'prev-ключи удерживаются');
+
+  const lost = JSON.parse(alice.data.get('nt-e2e-lost-ratchets-v1') || '{}');
+  const aliceLost = lost['alice'] || [];
+  assert.ok(aliceLost.length >= 1, 'архив «потерянных» рэтчет-ключей сохранён под username');
+
+  // Новое сообщение после повторного захода должно расшифроваться Бобом
+  assert.equal(await bob.run(() => E2EE.decrypt(CHAT, ALICE, aliceReply, 'bob', BOB)), 'Ответ Алисы после повторного захода');
+});

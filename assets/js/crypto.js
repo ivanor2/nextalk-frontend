@@ -470,6 +470,7 @@
   const RATCHET_STORE = 'nt-e2e-ratchet-v1';
   const SENT_CACHE_STORE = 'nt-e2e-sent-cache-v1';
   const DECRYPTED_CACHE_STORE = 'nt-e2e-decrypted-cache-v1';
+  const LOST_RATCHET_STORE = 'nt-e2e-lost-ratchets-v1';
   const MAX_PREV_RATCHETS = 6;
   const MAX_SKIPPED_KEYS = 40;
   const MAX_SENT_CACHE = 200;
@@ -737,12 +738,25 @@
   }
 
   /** DH-ratchet: новый keypair на исходящий «ход», старые приваты ограничены MAX_PREV_RATCHETS. */
-  async function rotateOut(session) {
+  async function rotateOut(session, username) {
     const prev = session.out ? (session.out.prev || []) : [];
     if (session.out) prev.unshift({ pub: session.out.pub, priv_jwk: session.out.priv_jwk });
-    while (prev.length > MAX_PREV_RATCHETS) prev.pop();
+    while (prev.length > MAX_PREV_RATCHETS) {
+      const evicted = prev.pop();
+      archiveLostRatchet({ username: username, pub: evicted.pub, priv_jwk: evicted.priv_jwk });
+    }
     const keys = await newKeyPair();
     session.out = { pub: keys.pub, priv_jwk: keys.privJwk, prev: prev, peers: {}, needs_rotate: false };
+  }
+
+  function archiveLostRatchet(entry) {
+    const username = String(entry.username || '');
+    if (!username) return;
+    const lost = readJson(LOST_RATCHET_STORE, {});
+    const bucket = lost[username] || [];
+    bucket.push({ pub: entry.pub, priv_jwk: entry.priv_jwk });
+    lost[username] = bucket;
+    writeJson(LOST_RATCHET_STORE, lost);
   }
 
   async function sendChainKey(session, chatId, recipientTag, peerPub) {
@@ -751,7 +765,7 @@
   }
 
   /** Приватный ключ получателя, corresponding to tag inside the envelope. */
-  async function resolveOwnPrivateKey(session, tag, identityRecord) {
+  async function resolveOwnPrivateKey(session, tag, identityRecord, username) {
     if (identityRecord && await tagOf(identityRecord.pub) === tag) {
       return await privateKeyFromJwk(identityRecord.priv_jwk);
     }
@@ -759,6 +773,24 @@
       if (await tagOf(session.out.pub) === tag) return await privateKeyFromJwk(session.out.priv_jwk);
       for (const prev of (session.out.prev || [])) {
         if (await tagOf(prev.pub) === tag) return await privateKeyFromJwk(prev.priv_jwk);
+      }
+    }
+    if (username) {
+      const lost = readJson(LOST_RATCHET_STORE, {});
+      const bucket = lost[username] || [];
+      for (const entry of bucket) {
+        if (await tagOf(entry.pub) === tag) return await privateKeyFromJwk(entry.priv_jwk);
+      }
+    }
+    return null;
+  }
+
+  async function recoverLostRatchet(username, chatId, tag) {
+    const lost = readJson(LOST_RATCHET_STORE, {});
+    const bucket = lost[username] || [];
+    for (const entry of bucket) {
+      if (await tagOf(entry.pub) === tag) {
+        return await privateKeyFromJwk(entry.priv_jwk);
       }
     }
     return null;
@@ -822,7 +854,7 @@
     if (!available()) throw new Error('Web Crypto API недоступен в этом браузере');
     return withQueue(`${username}:${chatId}`, async () => {
       const sess = sessionFor(username, chatId, true);
-      if (!sess.out || sess.out.needs_rotate) await rotateOut(sess);
+      if (!sess.out || sess.out.needs_rotate) await rotateOut(sess, username);
 
       const entries = [];
       for (const recipient of recipients) {
@@ -897,11 +929,21 @@
       let skipped;
       let rederivedPast = false;
       if (fresh) {
-        const priv = await resolveOwnPrivateKey(sess, entry.tag, identityRecord);
-        if (!priv) throw new Error('Ключ рэтчета уже удалён (нет ключа для этого получателя на этом устройстве)');
-        chain = await hkdf(await deriveSecret(priv, entry.ratchet), chainInfo(chatId, entry.ratchet, entry.tag), 32);
-        counter = 0;
-        skipped = {};
+        const priv = await resolveOwnPrivateKey(sess, entry.tag, identityRecord, username);
+        if (priv) {
+          chain = await hkdf(await deriveSecret(priv, entry.ratchet), chainInfo(chatId, entry.ratchet, entry.tag), 32);
+          counter = 0;
+          skipped = {};
+        } else {
+          const recovered = await recoverLostRatchet(username, chatId, entry.tag);
+          if (recovered) {
+            chain = await hkdf(await deriveSecret(recovered, entry.ratchet), chainInfo(chatId, entry.ratchet, entry.tag), 32);
+            counter = 0;
+            skipped = {};
+          } else {
+            throw new Error('Ключ рэтчета уже удалён (нет ключа для этого получателя на этом устройстве)');
+          }
+        }
       } else {
         chain = unb64(stored.chain_key);
         counter = stored.counter;
@@ -914,7 +956,7 @@
         delete skipped[String(entry.n)];
         counter = entry.n;
       } else if (!fresh && counter > entry.n) {
-        const priv = await resolveOwnPrivateKey(sess, entry.tag, identityRecord);
+        const priv = await resolveOwnPrivateKey(sess, entry.tag, identityRecord, username);
         if (priv) {
           chain = await hkdf(await deriveSecret(priv, entry.ratchet), chainInfo(chatId, entry.ratchet, entry.tag), 32);
           for (let i = 0; i < entry.n; i++) {
@@ -975,8 +1017,21 @@
   async function regenerateIdentity(username) {
     const fresh = await createIdentity(username);
     const ratchets = ratchetRecords();
+    const bucket = ratchets[username] || {};
+    for (const chatId of Object.keys(bucket)) {
+      const sess = bucket[chatId];
+      if (sess && sess.out) {
+        for (const prev of (sess.out.prev || [])) {
+          archiveLostRatchet({ username: username, pub: prev.pub, priv_jwk: prev.priv_jwk });
+        }
+        archiveLostRatchet({ username: username, pub: sess.out.pub, priv_jwk: sess.out.priv_jwk });
+      }
+    }
+    const records = identityRecords();
+    if (records[username]) archiveLostRatchet({ username: username, pub: records[username].pub, priv_jwk: records[username].priv_jwk });
     delete ratchets[username];
     writeJson(RATCHET_STORE, ratchets);
+    delete identityRecords()[username];
     const sentCache = readJson(SENT_CACHE_STORE, {});
     delete sentCache[username];
     writeJson(SENT_CACHE_STORE, sentCache);
@@ -988,9 +1043,21 @@
 
   function wipeIdentity(username) {
     const records = identityRecords();
+    const rec = records[username];
     delete records[username];
     writeJson(IDENTITY_STORE, records);
     const ratchets = ratchetRecords();
+    const bucket = ratchets[username] || {};
+    for (const chatId of Object.keys(bucket)) {
+      const sess = bucket[chatId];
+      if (sess && sess.out) {
+        for (const prev of (sess.out.prev || [])) {
+          archiveLostRatchet({ username: username, pub: prev.pub, priv_jwk: prev.priv_jwk });
+        }
+        archiveLostRatchet({ username: username, pub: sess.out.pub, priv_jwk: sess.out.priv_jwk });
+      }
+    }
+    if (rec) archiveLostRatchet({ username: username, pub: rec.pub, priv_jwk: rec.priv_jwk });
     delete ratchets[username];
     writeJson(RATCHET_STORE, ratchets);
     const sentCache = readJson(SENT_CACHE_STORE, {});
@@ -1190,6 +1257,7 @@
     cachedSent: cachedSent,
     rememberDecrypted: rememberDecrypted,
     cachedDecrypted: cachedDecrypted,
+    recoverLostRatchet: recoverLostRatchet,
     _createJsSubtleFallback: createJsSubtleFallback
   };
 
